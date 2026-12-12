@@ -118,6 +118,9 @@ tas/
 
 ## Credits
 
+- **Implementation and documentation** — built in collaboration by **GPT-6.2 Sol**
+  (ChatGPT, OpenAI) and a **DeepSeek V4.1 Flash coding agent**, working under
+  the direction of the project owner.
 - **[gta_savestates](https://github.com/Crab1k/gta_savestates)** by **Crab1k** — the
   savestate provider this toolchain integrates with. It is installed separately,
   used unmodified, and is **not** bundled or redistributed here. All credit for the
