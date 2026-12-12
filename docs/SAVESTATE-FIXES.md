@@ -1,9 +1,10 @@
 # Savestate integration — damage classes, fixes and evidence
 
 This document records every change the TAS framework makes to the behaviour of the
-savestate provider (`gta_savestates`, SSS3 v5 format), why each change exists, and
-what evidence supports it. The provider itself is **not modified**: it is only read
-for analysis and never redistributed. All repairs live in the TAS controller
+savestate provider ([gta_savestates](https://github.com/Crab1k/gta_savestates) by
+**Crab1k**; SSS3 v5 format), why each change exists, and what evidence supports it.
+The provider itself is **not modified**: it is only read for analysis and never
+redistributed. All repairs live in the TAS controller
 (`probe_control.cpp`) and the probe DLL (`jp_probe.cpp`).
 
 ## Why repairs are needed at all

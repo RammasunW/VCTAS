@@ -116,6 +116,19 @@ tas/
 - Keep the game window focused: focus loss has been observed to crash inside the
   audio and D3D layers.
 
+## Credits
+
+- **[gta_savestates](https://github.com/Crab1k/gta_savestates)** by **Crab1k** — the
+  savestate provider this toolchain integrates with. It is installed separately,
+  used unmodified, and is **not** bundled or redistributed here. All credit for the
+  savestate implementation (SSS3 v5 format, graphics-object recreation, checkpoint
+  save/load) belongs to its author.
+- **[plugin-sdk](https://github.com/DK22Pac/plugin-sdk)** by **DK22Pac** and
+  contributors — used as the reference for Vice City game structure layouts
+  (`CBaseModelInfo`, `CPedModelInfo`, `CColModel`, …).
+- Grand Theft Auto: Vice City is © Rockstar Games / Take-Two Interactive. No game
+  assets or binaries are distributed with this project.
+
 ## License
 
 No license file is present yet. Third-party components (the savestate provider and

@@ -6,6 +6,10 @@ replay of a long run (NoSSU category, target ≈47:50 ≈ 86,100 frames at 30 Hz
 using checkpoint-based authoring, while keeping the original executable untouched
 and the savestate provider unmodified.
 
+The savestate provider is
+[gta_savestates](https://github.com/Crab1k/gta_savestates) by **Crab1k**; it is
+installed separately and is not bundled or redistributed here.
+
 Related documents:
 
 * [Savestate fixes and evidence](SAVESTATE-FIXES.md) — every repair the controller
