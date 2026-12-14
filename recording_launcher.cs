@@ -160,7 +160,7 @@ internal sealed class RecordingLauncher : Form
     private static readonly Color Ink = Color.FromArgb(239, 245, 250);
     private static readonly Color Muted = Color.FromArgb(166, 186, 205);
     private static readonly Color Accent = Color.FromArgb(119, 231, 204);
-    private enum LaunchMode { Replay, Retake, Preview }
+    private enum LaunchMode { Replay, Retake, Preview, Verify }
     private static readonly string[] LanguageCodes = { "auto", "en", "zh-CN" };
     private static readonly string[] WindowStyles = { "Default", "Framed", "Borderless" };
     internal static readonly string[] PatchFiles = { "d3d8.dll", "ddraw.dll", "SpeedrunSilentPatchVC.asi", "SpeedrunSilentPatchVC.ini" };
@@ -177,6 +177,7 @@ internal sealed class RecordingLauncher : Form
     private readonly CheckBox lockStepCursor = new CheckBox();
     private readonly CheckBox diskCheckpointLoads = new CheckBox();
     private readonly CheckBox traceMission = new CheckBox();
+    private readonly CheckBox traceScriptCommands = new CheckBox();
     private readonly CheckBox allowSettings = new CheckBox();
     private readonly CheckBox allowPlugins = new CheckBox();
     private readonly CheckBox dialogue = new CheckBox();
@@ -445,8 +446,13 @@ internal sealed class RecordingLauncher : Form
 
         mode.DropDownStyle = ComboBoxStyle.DropDownList;
         mode.Items.AddRange(new object[] { L("Replay", "回放"), L("Retake from frame", "从指定帧续录"), L("Preview frame", "预览指定帧") });
+        mode.Items.Add(L("Verify in background", "后台校验"));
         mode.SelectedIndex = 0;
-        mode.SelectedIndexChanged += delegate { UpdateActions(); };
+        mode.SelectedIndexChanged += delegate {
+            UpdateActions();
+            if (Mode == LaunchMode.Verify)
+                frame.Value = Math.Min(frame.Maximum, 300M);
+        };
         pane.Controls.Add(Field(L("Launch mode", "启动模式"), mode));
         ConfigureNumber(frame, 1, 100000, 1);
         pane.Controls.Add(Field(L("Frame", "帧"), frame));
@@ -454,6 +460,8 @@ internal sealed class RecordingLauncher : Form
         pane.Controls.Add(Field(L("Batch frames", "每批帧数"), batch));
 
         AddCheckBox(pane, traceMission, L("Log mission activity", "记录任务活动"));
+        AddCheckBox(pane, traceScriptCommands, L("Show script commands", "显示脚本指令"));
+        traceScriptCommands.Checked = true;
         AddCheckBox(pane, dialogue, L("Use timed dialogue for new inputs", "续录时按游戏帧计时对白"));
         dialogue.Checked = true;
         AddCheckBox(pane, allowSettings, L("Allow changed game settings", "允许游戏设置不同"));
@@ -595,7 +603,7 @@ internal sealed class RecordingLauncher : Form
             allowSettings.Checked = false;
             allowPlugins.Checked = false;
             UpdateActions();
-            frame.Value = frame.Maximum;
+            frame.Value = Mode == LaunchMode.Verify ? Math.Min(frame.Maximum, 300M) : frame.Maximum;
         }
         UpdateActions();
     }
@@ -604,7 +612,7 @@ internal sealed class RecordingLauncher : Form
     {
         bool available = selected != null && !launching;
         var action = Mode;
-        bool canLaunch = available && (action == LaunchMode.Replay || (action == LaunchMode.Retake ? selected.CanRetake : selected.HasClock));
+        bool canLaunch = available && (action == LaunchMode.Replay || (action == LaunchMode.Preview ? selected.HasClock : selected.CanRetake));
         recordingName.Text = selected == null ? L("No recording selected", "未选择录像") : selected.Name;
         details.Text = selected == null ? "" : String.Format(L("{0} take  \u00b7  {1:N0} frames  \u00b7  {2:mm\\:ss}",
             "{0}  \u00b7  {1:N0} 帧  \u00b7  {2:mm\\:ss}"), TakeText(selected), selected.Frames, TimeSpan.FromSeconds(selected.Frames / 30.0));
@@ -612,7 +620,7 @@ internal sealed class RecordingLauncher : Form
         frame.Enabled = available && action != LaunchMode.Replay;
         batch.Enabled = available && action != LaunchMode.Preview;
         mode.Enabled = available;
-        hideFade.Enabled = traceMission.Enabled = !launching;
+        hideFade.Enabled = traceMission.Enabled = traceScriptCommands.Enabled = !launching;
         lockStepCursor.Enabled = !launching;
         rename.Enabled = notes.Enabled = folder.Enabled = inspect.Enabled = available;
         allowSettings.Enabled = available;
@@ -624,6 +632,7 @@ internal sealed class RecordingLauncher : Form
         launch.Enabled = canLaunch;
         runFolder.Enabled = lastRun != null;
         help.Text = selected == null ? L("Export a take from the timeline, then click Refresh.", "在时间轴导出版本，然后点击“刷新”。") :
+            action == LaunchMode.Verify ? L("Checks from frame 0. Wait for readiness before switching apps. Game closes automatically.", "从第 0 帧开始校验。请等待就绪提示再切换窗口。结束后游戏自动关闭。") :
             action == LaunchMode.Retake && !selected.CanRetake ? L("Retakes require a recording with timing and mission audio.", "续录需要包含计时和任务音频数据的录像。") :
             action == LaunchMode.Preview && !selected.HasClock ? L("This recording has no embedded timing for a frame preview.", "此录像缺少预览所需的计时数据。") :
             L("Once in gameplay, press Insert to freeze, then F8 and F9 to load slot 1.", "进入游戏后，按 Insert 冻结，再按 F8、F9 读取存档槽 1。");
@@ -911,6 +920,8 @@ internal sealed class RecordingLauncher : Form
             return;
         var action = Mode;
         var args = new List<string> { "-FromRun", selected.Folder, "-Movie", selected.FileName };
+        if (action == LaunchMode.Verify)
+            args.AddRange(new[] { "-PrepareOnly", "-FromFrameZero", "-Retake", "-MissionAudioClock" });
         if (action != LaunchMode.Replay)
             args.AddRange(new[] { "-PreviewFrame", ((int)frame.Value).ToString(CultureInfo.InvariantCulture) });
         if (action == LaunchMode.Retake)
@@ -920,7 +931,7 @@ internal sealed class RecordingLauncher : Form
                 args.Add("-MissionAudioClock");
         }
         int length = action == LaunchMode.Replay ? selected.Frames : (int)frame.Value;
-        if (action != LaunchMode.Preview && (length > 1000 || batch.Value < 1000))
+        if (action != LaunchMode.Preview && (action == LaunchMode.Verify || length > 1000 || batch.Value < 1000))
             args.AddRange(new[] { "-BatchFrames", ((int)batch.Value).ToString(CultureInfo.InvariantCulture) });
         if (allowSettings.Checked)
             args.Add("-AllowUserSettingsChange");
@@ -1065,8 +1076,9 @@ internal sealed class RecordingLauncher : Form
             options.Add("-PreviewWithoutFade");
         if (lockStepCursor.Checked)
             options.Add("-LockCursorWhileStepping");
-        if (diskCheckpointLoads.Checked)
-            options.Add("-DiskCheckpointLoads");
+        options.Add(diskCheckpointLoads.Checked ? "-DiskCheckpointLoads" : "-ReuseCheckpointGraphics");
+        if (traceScriptCommands.Checked)
+            options.Add("-TraceScriptCommands");
         launching = true;
         UpdateActions();
         status.Text = L("Starting Vice City. Keep the game focused when it appears.", "正在启动游戏。游戏窗口出现后，请保持焦点。");
@@ -1074,6 +1086,12 @@ internal sealed class RecordingLauncher : Form
         {
             var result = await Task.Run(() => RunLauncher(options));
             lastRun = result.RunDirectory;
+            if (options.Contains("-FromFrameZero"))
+            {
+                int target = Int32.Parse(options[options.IndexOf("-PreviewFrame") + 1], CultureInfo.InvariantCulture);
+                await VerifyInBackground(lastRun, target);
+                return;
+            }
             status.Text = result.ControlReady ? instructions : L("The controller did not confirm startup. Check the last run folder.", "控制器未确认启动。请查看上次运行文件夹中的日志。");
             if (result.ControlReady && result.SettingsChanged)
                 status.Text = L("Settings differ. ", "游戏设置与录像不同。 ") + status.Text;
@@ -1090,6 +1108,36 @@ internal sealed class RecordingLauncher : Form
             launching = false;
             if (!IsDisposed)
                 UpdateActions();
+        }
+    }
+
+    private async Task VerifyInBackground(string folder, int target)
+    {
+        string script = Path.GetFullPath(Path.Combine(build, "..", "verify-recovery.ps1"));
+        var args = new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script,
+            "-RunDirectory", folder, "-Target", target.ToString(CultureInfo.InvariantCulture), "-BackgroundVerify" };
+        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+            String.Join(" ", args.Select(Quote))) {
+            WorkingDirectory = Path.GetDirectoryName(script), UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        start.EnvironmentVariables["VCTAS_UI_LANGUAGE"] = NativeLanguage;
+        using (var process = Process.Start(start))
+        {
+            var errors = process.StandardError.ReadToEndAsync();
+            string line;
+            while ((line = await process.StandardOutput.ReadLineAsync()) != null)
+            {
+                if (line.StartsWith("Background verification ready"))
+                    status.Text = L("Verifying in background. You can switch apps now.", "后台校验已就绪，可以切换窗口。");
+                if (line.StartsWith("movie batch verification"))
+                    status.Text = L("Background check. ", "后台校验中。") + line;
+            }
+            await Task.Run(() => process.WaitForExit());
+            string error = await errors;
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException(L("Verification stopped. Check the run logs.", "校验停止，请查看日志。") + "\n" + folder + "\n" + error);
+            status.Text = L("Verified through frame ", "已校验至帧 ") + target;
         }
     }
 

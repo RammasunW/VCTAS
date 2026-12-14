@@ -26,6 +26,8 @@ Window placement keeps the selected game resolution. If the saved point is outsi
 
 With the savestate provider's windowed mode, a window that is too tall for the desktop stays borderless at its current resolution.
 
+Press **End** while Vice City is focused to lock or release the mouse during play, recording, or frame stepping. This overrides the automatic confinement settings until the next launch. Switching focus temporarily releases the cursor. **Lock mouse during frame stepping** sets the default for frozen play.
+
 ## Record, retake, and review
 
 1. Click **New recording**. Enter gameplay and press **Insert** to freeze. **NoSSU opening** starts a New Game and freezes at the first playable input automatically.

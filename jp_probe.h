@@ -94,7 +94,7 @@ constexpr DWORD vehiclePoolPointer = 0xA0CDF4;
 constexpr unsigned vehicleStride = 0x5DC;
 constexpr DWORD keptVehicles = 0x7E6D88, keptVehicleTimes = 0x948930;
 constexpr DWORD modelInfoTable = 0x92A4D0;
-constexpr DWORD scriptSpace = 0x81E288, mainScriptSize = 0x370E8, scriptSpaceSize = 0x3F960;
+constexpr DWORD scriptSpace = 0x81E288, mainScriptSize = missionScriptBase, scriptSpaceSize = 0x3F960;
 constexpr DWORD pathConnections = 0x9EE7EC;
 constexpr unsigned pathConnectionCount = 20400;
 using PathConnections = std::array<WORD, pathConnectionCount>;
@@ -918,6 +918,8 @@ struct FadePreviewSample {
 };
 
 struct Report {
+    HWND verificationWindow;
+    volatile LONG verificationGuard, backgroundFrames, focusLosses;
     volatile LONG status, command, commandDeadline;
     DWORD attachAddress, attachObserved;
     volatile LONG idleCalls, frontendCalls, skipped, worldCalls, completed, messages;

@@ -1,4 +1,5 @@
 #include "jp_probe.h"
+#include "jp_mission_marker.h"
 
 #include <algorithm>
 #include <array>
@@ -13,7 +14,7 @@
 
 namespace {
 jp::Report* report;
-LONG order;
+LONG order, menuTicks; bool fromSaveMenu;
 bool clockStep;
 bool sampleVirtualClock;
 bool clockHookInstalled;
@@ -784,6 +785,8 @@ bool ApplyCheckpoint(const jp::ControlRestore& restore, jp::ControlBoundary& bou
     }
     report->checkpointAssetWordsRestored = assetChanged;
     report->checkpointAssetWordsSkipped = assetSkipped;
+    if (assetSkipped)
+        return false;
     unsigned entityChanged = 0;
     for (unsigned i = 0; i < restore.entityWordCount && i < restore.entityWords.size(); ++i) {
         const auto& entity = restore.entityWords[i];
@@ -1294,6 +1297,18 @@ void ReadScripts(jp::MemoryTelemetry& sample, DWORD gameMs, const BYTE* player) 
         sample.missionFlag = ReadGlobal<LONG>(jp::scriptSpace + missionOffset);
         sample.missionFlagValid = true;
     }
+    const auto* markerEntity = player;
+    if (player[0x3AC]) {
+        const auto* vehicle = GetOccupiedVehicle(player);
+        const auto* pool = ReadGlobal<const Pool*>(jp::vehiclePoolPointer);
+        markerEntity = OccupiesPoolSlot(pool, vehicle, jp::vehicleStride) ? vehicle : nullptr;
+    }
+    const bool readMarkers = markerEntity && missionOffset == 0x4E4 && sample.missionFlag == 0 &&
+        !ReadGlobal<BYTE>(jp::cutsceneWorld) && !ReadGlobal<BYTE>(jp::cutsceneRunning) &&
+        ReadGlobal<BYTE>(jp::retailReplayMode) != jp::retailPlaybackMode;
+    const std::span mainScript(reinterpret_cast<const BYTE*>(jp::scriptSpace), jp::mainScriptSize);
+    const auto advanceMs = std::floor(1000.0 / 30 * ReadGlobal<float>(jp::timeScale));
+    float nearestMarker = nearbyDistanceSquared;
     jp::ScriptTelemetry cell{};
     auto address = ReadGlobal<DWORD>(jp::activeScriptHead);
     for (unsigned i = 0; address && i < jp::scriptPoolSize; ++i) {
@@ -1307,6 +1322,25 @@ void ReadScripts(jp::MemoryTelemetry& sample, DWORD gameMs, const BYTE* player) 
         const auto ip = ReadField<DWORD>(script, 0x10);
         if (ip > jp::scriptSpaceSize - sizeof(WORD))
             continue;
+        if (readMarkers && ip < jp::mainScriptSize) {
+            if (const auto position = jp::MissionMarkerPosition(mainScript, ip)) {
+                float distance = 0;
+                for (unsigned axis = 0; axis < position->size(); ++axis) {
+                    const auto delta = ReadField<float>(markerEntity, 0x34 + axis * sizeof(float)) - (*position)[axis];
+                    distance += delta * delta;
+                }
+                if (distance < nearestMarker) {
+                    nearestMarker = distance;
+                    auto& marker = sample.marker;
+                    std::memcpy(marker.script.data(), script + 8, marker.script.size() - 1);
+                    const auto wake = ReadField<DWORD>(script, 0x7C);
+                    marker.estimate = wake > gameMs;
+                    marker.frames = !marker.estimate ? 1 :
+                        advanceMs >= 1 && std::isfinite(advanceMs) ?
+                            static_cast<DWORD>(std::ceil((wake - gameMs) / advanceMs)) : 0;
+                }
+            }
+        }
         // Retail stores SCRIPT_NAME lowercased in the running thread.
         const bool isCell = std::memcmp(script + 8, "cell", 5) == 0;
         if (!isCell && (!script[0x85] || sample.scriptCount == sample.scripts.size()))
@@ -1340,9 +1374,7 @@ void ReadScripts(jp::MemoryTelemetry& sample, DWORD gameMs, const BYTE* player) 
         phone.state = jp::PhoneState::WaitingToArm;
     } else {
         const auto remainingMs = jp::PhoneDelayRemaining(gameMs, phone.startMs, phone.delayMs);
-        const auto scale = ReadGlobal<float>(jp::timeScale);
         // CTimer truncates the game milliseconds after each nominal 30 Hz update.
-        const auto advanceMs = std::floor(1000.0 / 30 * scale);
         if (advanceMs >= 1 && std::isfinite(advanceMs))
             phone.remainingFrames = static_cast<DWORD>(std::ceil(remainingMs / advanceMs));
         const auto wanted = ReadWanted(ReadField<const BYTE*>(player, 0x5F4));
@@ -1483,7 +1515,7 @@ void PublishControlBoundary() {
     boundary.cursor = jp::Read(report->controlCursor);
     boundary.timerFrame = frame;
     boundary.milliseconds = time;
-    boundary.worldCalls = jp::Read(report->worldCalls);
+    boundary.worldCalls = jp::Read(report->worldCalls) + menuTicks;
     boundary.clockSamples = jp::Read(report->clockSamples);
     boundary.clockRemainder = clockRemainder;
     boundary.rngSeed = rng.rngSeed;
@@ -2968,7 +3000,7 @@ void __cdecl World() {
         TransferInput(observed);
         if (!retailStep.Active())
             playbackVerified = jp::MatchesWorldInput(playbackFrame->input, observed, playbackFrame->worldInput,
-                                                     cutsceneSkipAccepted, controlsReturned);
+                                                     cutsceneSkipAccepted || fromSaveMenu, controlsReturned);
         if (report->startup.opening.enabled && !playbackVerified) {
             const auto& expected = playbackFrame->input;
             auto& failure = report->startup.opening.failure;
@@ -3001,7 +3033,7 @@ void __cdecl World() {
         controlFrame.inputMismatch = jp::InputDifferenceMask(controlFrame.input, observed);
         // A native cutscene skip can clear inputs after Pads. Keep the authored
         // input for replay and verify what the original game passes to World.
-        if (controlFrame.inputMismatch && (cutsceneSkipAccepted ||
+        if (controlFrame.inputMismatch && (fromSaveMenu || cutsceneSkipAccepted ||
             (controlsReturned && jp::MatchesInputRelease(controlFrame.input, observed))))
             controlFrame.worldInput = {jp::WorldInputDigest(observed), true};
         controlFrame.verified = controlKeysApplied && (!controlFrame.inputMismatch || controlFrame.worldInput.recorded) &&
@@ -3236,6 +3268,32 @@ void PaceContinuousStep(LONG epoch) {
     nextUpdate = Clock::now() + interval;
 }
 
+// Dedicated verification process only. Leave Windows' real foreground owner
+// alone. Keep a focus transition out of the retail pause/cutscene handlers.
+WNDPROC verificationNext;
+LRESULT CALLBACK VerificationProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    if (jp::Read(report->verificationGuard) == 1 && jp::Read(report->controlActive)) {
+        switch (msg) {
+        case WM_KILLFOCUS:
+            InterlockedIncrement(&report->focusLosses);
+            return 0;
+        case WM_ACTIVATE: case WM_ACTIVATEAPP: case WM_SETFOCUS:
+        case WM_KEYDOWN: case WM_KEYUP: case WM_CHAR: case WM_SYSCHAR:
+        case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP:
+        case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_MOUSEWHEEL:
+            return 0;
+        case WM_MOUSEACTIVATE: return MA_NOACTIVATEANDEAT;
+        }
+    }
+    return CallWindowProcA(verificationNext, w, msg, wp, lp);
+}
+
+
+bool InSaveMenu() {
+    return ReadGlobal<BYTE>(jp::menuActive)==1 && ReadGlobal<BYTE>(jp::menuManager+0x7c)==1 &&
+           ReadGlobal<BYTE>(jp::userPause)==1 && !ReadGlobal<BYTE>(jp::codePause);
+}
+
 void __cdecl Idle(void* arg) {
     InterlockedIncrement(&report->idleCalls);
     populationBranch = -1;
@@ -3247,6 +3305,21 @@ void __cdecl Idle(void* arg) {
     retailWriteOpened = false;
     auto command = jp::Read(report->command);
     auto control = jp::Read(report->controlActive);
+    if (control && report->verificationWindow && command == jp::Playback) {
+        const HWND w = report->verificationWindow;
+        if (!jp::Read(report->verificationGuard)) {
+            if (GetWindowThreadProcessId(w, nullptr) == GetCurrentThreadId() && !IsIconic(w))
+                verificationNext = reinterpret_cast<WNDPROC>(SetWindowLongPtrA(w, GWLP_WNDPROC,
+                    reinterpret_cast<LONG_PTR>(&VerificationProc)));
+            InterlockedExchange(&report->verificationGuard, verificationNext ? 1 : -1);
+            if (verificationNext) {
+                if (GetCapture() == w) ReleaseCapture();
+                if (GetForegroundWindow() == w) ClipCursor(nullptr);
+                SetWindowPos(w, HWND_BOTTOM, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+    }
     // Resume automatically if the controller exits unexpectedly during a proof.
     if (command != jp::Run &&
         static_cast<LONG>(static_cast<DWORD>(jp::Read(report->commandDeadline)) - GetTickCount()) <= 0) {
@@ -3262,12 +3335,13 @@ void __cdecl Idle(void* arg) {
     if (command != jp::Playback && report->rngTraceActive == jp::RngTracePlayback)
         CancelPlaybackRngTrace();
     const auto afterPlayback = control || report->startup.opening.parkAfterPlayback ? jp::Freeze : jp::Run;
-    const bool paused = *reinterpret_cast<volatile BYTE*>(jp::userPause) ||
-                        *reinterpret_cast<volatile BYTE*>(jp::codePause);
+    const bool inSaveMenu = InSaveMenu() && (control || command == jp::Playback);
+    const bool paused = !inSaveMenu && (*reinterpret_cast<volatile BYTE*>(jp::userPause) ||
+                        *reinterpret_cast<volatile BYTE*>(jp::codePause));
     command = CheckFreshStart(command, paused, arg != nullptr);
     if (!control || command == jp::Run)
         ResetKeyboardQueue();
-    const bool controlUnavailable = control &&
+    const bool controlUnavailable = control && !inSaveMenu &&
         (paused || *reinterpret_cast<const BYTE*>(jp::menuActive));
     if (controlUnavailable && jp::IsClockStep(command) &&
         InterlockedCompareExchange(&report->command, jp::Freeze, command) == command) {
@@ -3303,7 +3377,7 @@ void __cdecl Idle(void* arg) {
             InterlockedExchange(&report->command, afterPlayback);
             InterlockedExchange(&report->playbackError, 10);
             command = afterPlayback;
-        } else if (paused || *reinterpret_cast<const BYTE*>(jp::menuActive) || unsupportedCutscene ||
+        } else if (paused || (!inSaveMenu && *reinterpret_cast<const BYTE*>(jp::menuActive)) || unsupportedCutscene ||
             cursor < 0 || cursor >= count || count > static_cast<LONG>(jp::captureLimit) ||
             (cursor == 0 && !ReadPlaybackPlayer(report->playerBefore))) {
             InterlockedExchange(&report->command, afterPlayback);
@@ -3312,6 +3386,8 @@ void __cdecl Idle(void* arg) {
             command = afterPlayback;
         } else {
             playbackFrame = &report->inputs[cursor];
+            if (report->verificationWindow && GetForegroundWindow() != report->verificationWindow)
+                InterlockedIncrement(&report->backgroundFrames);
             playbackApplied = false;
             playbackVerified = false;
             playbackKeysApplied = false;
@@ -3449,7 +3525,9 @@ void __cdecl Idle(void* arg) {
         report->previewFadeSample = {};
         InstallPreviewFadeHooks();
     }
-    const auto worldBeforeIdle = control ? jp::Read(report->worldCalls) : 0;
+    fromSaveMenu = inSaveMenu;
+    const bool enteringSave = ReadGlobal<BYTE>(jp::menuManager+0x3b)==1;
+    const auto worldBeforeIdle = jp::Read(report->worldCalls);
     if (report->missionAudioClock.pauseStreams) {
         UpdateDialogueStreamPause(false);
         // Let the physical stream run for one 30 Hz interval after a manual step.
@@ -3459,6 +3537,29 @@ void __cdecl Idle(void* arg) {
     replayPopulationBudget = controlReplaying ? report->controlReplayBudget :
         playbackFrame ? playbackFrame->budget : jp::PopulationBudget{};
     reinterpret_cast<IdleCall>(jp::idle.target)(arg);
+    // Save-zone frontend updates poll Pads and run Timer without CWorld::Process.
+    // Do not manufacture world calls, mutate pause state or synthesize a cancel.
+    const bool menuUpdate = (controlStepping || playbackFrame) && arg && !retailStep.Active() &&
+        (inSaveMenu || (enteringSave && InSaveMenu())) &&
+        jp::Read(report->worldCalls)==worldBeforeIdle &&
+        (controlStepping ? controlFrame.sampled : playbackApplied);
+    if(menuUpdate) {
+        jp::InputStates observed{};
+        TransferInput(observed);
+        const auto digest=jp::WorldInputDigest(observed);
+        if(controlStepping){
+            controlFrame.worldInput={digest,true};
+            controlFrame.verified=controlKeysApplied && (!controlReplaying || controlFrame.worldInput==report->controlReplayWorldInput);
+        } else {
+            playbackVerified=playbackFrame->worldInput.recorded && playbackFrame->worldInput.digest==digest;
+        }
+        if(control) {
+            ++menuTicks;
+            InterlockedIncrement(&report->controlCursor);
+        }
+        populationBranch = -2 - static_cast<LONG>(ReadGlobal<BYTE>(jp::menuPage)) -
+            256*static_cast<LONG>(ReadGlobal<BYTE>(jp::menuEntry)) - (InSaveMenu()?65536:0);
+    }
     controlledPopulationBudget = false;
     if (controlStepping)
         controlFrame.budget = populationBudget;
@@ -3579,7 +3680,7 @@ void __cdecl Idle(void* arg) {
         auto& state = report->playerAfter[cursor];
         const bool readyToSample = missionAudio.mismatch == jp::MissionAudioMismatch::None &&
             !engineAudio.mismatchCall && !timer.clockTraceMismatch && timerMatched && playbackVerified && retailMatched &&
-            playbackKeysApplied && playbackWorldCalls == 1 && playbackClockSamples == 1;
+            playbackKeysApplied && playbackWorldCalls == (menuUpdate ? 0u : 1u) && playbackClockSamples == 1;
         if (!readyToSample || !ReadPlaybackPlayer(state)) {
             if (report->startup.opening.enabled) {
                 auto& failure = report->startup.opening.failure;

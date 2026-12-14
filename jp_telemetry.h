@@ -4,6 +4,12 @@
 #include <cstdint>
 
 namespace jp {
+constexpr std::uint32_t missionScriptBase = 225512;
+
+constexpr std::uint32_t DisplayScriptOffset(std::uint32_t instruction) {
+    return instruction >= missionScriptBase ? instruction - missionScriptBase : instruction;
+}
+
 constexpr std::uint32_t MovieSeconds(std::uint32_t frame) {
     return frame / 30;
 }
@@ -50,6 +56,13 @@ struct ScriptTelemetry {
     bool operator==(const ScriptTelemetry&) const = default;
 };
 
+struct MissionMarkerTelemetry {
+    std::array<char, 9> script;
+    std::uint32_t frames;
+    bool estimate;
+    bool operator==(const MissionMarkerTelemetry&) const = default;
+};
+
 struct MemoryTelemetry {
     bool available, missionFlagValid;
     std::int32_t missionFlag;
@@ -58,6 +71,7 @@ struct MemoryTelemetry {
     std::array<KeptVehicleTelemetry, 2> vehicles;
     std::array<ScriptTelemetry, 3> scripts;
     unsigned scriptCount;
+    MissionMarkerTelemetry marker;
     bool operator==(const MemoryTelemetry&) const = default;
 };
 

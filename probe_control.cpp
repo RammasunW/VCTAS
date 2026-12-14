@@ -14,6 +14,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -38,8 +39,9 @@ constexpr int rewindDriveCheckpointKey = 10;
 constexpr int seekKey = 11;
 constexpr int timelineKey = 12;
 constexpr int continuousKey = 13;
-constexpr int continuousShiftKey = 14;
+constexpr int continuousShiftKey = 15;
 constexpr int cursorLockKey = 14;
+constexpr int undoKey = 16;
 constexpr int modifiedStepBase = 0x100;
 constexpr UINT allStepModifiers = MOD_SHIFT | MOD_CONTROL | MOD_ALT;
 constexpr UINT stepModifiers[]{MOD_SHIFT, MOD_CONTROL, MOD_ALT, MOD_SHIFT | MOD_CONTROL,
@@ -368,35 +370,56 @@ struct Timeline {
         return entry ? entry->savedRetailClip : 0;
     }
 
-    bool Record(std::size_t index, LONG cursor, const jp::ControlFrame& frame,
+    bool CanUndo() const { return undo_.has_value(); }
+
+    std::optional<std::size_t> Undo() {
+        if (!undo_)
+            return {};
+        const auto invalidAfter = undo_->invalidAfter;
+        if (undo_->prefix) {
+            branch.erase(branch.begin() + undo_->prefix, branch.end());
+            branch.insert(branch.end(), std::make_move_iterator(undo_->suffix.begin()),
+                          std::make_move_iterator(undo_->suffix.end()));
+        } else {
+            branch.swap(undo_->suffix);
+        }
+        branchStart = undo_->branchStart;
+        branching = branchStart.has_value();
+        alternateCheckpoints = std::move(undo_->checkpoints);
+        alternateSnapshots = std::move(undo_->snapshots);
+        undo_.reset();
+        return invalidAfter;
+    }
+
+    std::optional<std::size_t> Record(std::size_t index, LONG cursor, const jp::ControlFrame& frame,
                 jp::WeaponTelemetry weapon, jp::ShotCadence cadence, std::uint32_t ammoSpent,
                 bool timedDialogueChanged) {
         if (index >= jp::authoringFrameLimit)
-            return false;
-        bool changed = false;
+            return {};
+        std::optional<std::size_t> changedAfter;
         if ((!branching || index < *branchStart) && index < original.size() &&
             (timedDialogueChanged || !original[index].sample.SameInput(frame))) {
             const auto frameNumber = static_cast<LONG>(index);
-            const auto shared = static_cast<LONG>((std::min)(index, branchStart.value_or(index)));
+            changedAfter = (std::min)(index, branchStart.value_or(index));
+            PreserveEdit(*changedAfter, 0);
+            const auto shared = static_cast<LONG>(*changedAfter);
             alternateCheckpoints.erase(alternateCheckpoints.upper_bound(shared), alternateCheckpoints.end());
             alternateCheckpoints.insert(originalCheckpoints.begin(), originalCheckpoints.upper_bound(frameNumber));
             alternateSnapshots.erase(alternateSnapshots.upper_bound(shared), alternateSnapshots.end());
             alternateSnapshots.insert(originalSnapshots.begin(), originalSnapshots.upper_bound(frameNumber));
             branchStart = index;
-            branch.clear();
             branching = true;
-            changed = true;
             std::printf("branch started at cursor=%ld; original frames=%zu\n", cursor, original.size());
         }
         if (branching && index >= *branchStart) {
             const auto offset = index - *branchStart;
             if (offset < branch.size() && (timedDialogueChanged || !branch[offset].sample.SameInput(frame))) {
-                branch.erase(branch.begin() + offset, branch.end());
+                PreserveEdit(index, offset);
                 alternateCheckpoints.erase(alternateCheckpoints.upper_bound(static_cast<LONG>(index)),
                                            alternateCheckpoints.end());
                 alternateSnapshots.erase(alternateSnapshots.upper_bound(static_cast<LONG>(index)),
                                          alternateSnapshots.end());
-                changed = true;
+                changedAfter = index;
             }
             if (offset == branch.size()) {
                 branch.push_back(Capture(index, frame, weapon, cadence, ammoSpent));
@@ -407,7 +430,7 @@ struct Timeline {
             std::printf("timeline recorded cursor=%ld frames=%zu\n", cursor, original.size());
         }
         std::fflush(stdout);
-        return changed;
+        return changedAfter;
     }
 
     Entry Capture(std::size_t cursor, const jp::ControlFrame& frame, jp::WeaponTelemetry weapon = {},
@@ -429,6 +452,27 @@ struct Timeline {
     }
 
 private:
+    struct UndoEdit {
+        std::size_t invalidAfter, prefix;
+        std::optional<std::size_t> branchStart;
+        std::set<LONG> checkpoints;
+        SavedTimelinePoints snapshots;
+        std::deque<Entry> suffix;
+    };
+
+    void PreserveEdit(std::size_t invalidAfter, std::size_t prefix) {
+        // Keep one edit. The original and the unchanged branch prefix are already in the timeline.
+        undo_.emplace(UndoEdit{invalidAfter, prefix, branchStart, alternateCheckpoints, alternateSnapshots, {}});
+        if (!prefix) {
+            undo_->suffix.swap(branch);
+            return;
+        }
+        const auto first = branch.begin() + prefix;
+        undo_->suffix.insert(undo_->suffix.end(), std::make_move_iterator(first), std::make_move_iterator(branch.end()));
+        branch.erase(first, branch.end());
+    }
+
+    std::optional<UndoEdit> undo_;
     std::deque<jp::GameplayTrace> diagnostics_;
     std::size_t firstDiagnostic_ = 0;
 };
@@ -827,9 +871,9 @@ std::wstring FormatScriptCommands(jp::Report& report) {
             continue;
         swprintf_s(buffer, L"%hs n=%u", list.name, list.count);
         out += buffer;
-        for (unsigned k = 0; k < list.count; ++k) {
-            out += k % 3 == 0 ? L'\n' : L' ';
-            swprintf_s(buffer, L"%04lX(%04X)", static_cast<unsigned long>(list.instruction[k]),
+        for (unsigned k = 0; k < (std::min)(list.count, jp::scriptCommandInstructions); ++k) {
+            out += k % 2 == 0 ? L'\n' : L' ';
+            swprintf_s(buffer, L"%u(%04X)", jp::DisplayScriptOffset(list.instruction[k]),
                        static_cast<unsigned>(list.opcode[k]));
             out += buffer;
         }
@@ -847,6 +891,9 @@ void PrintMemoryTelemetry(const jp::ControlBoundary& boundary) {
     std::printf("memory cursor=%ld mission=%d missionValid=%u phoneState=%u phoneStartMs=%u phoneDelayMs=%u phoneFrames=%u",
         boundary.cursor, memory.missionFlag, static_cast<unsigned>(memory.missionFlagValid),
         static_cast<unsigned>(phone.state), phone.startMs, phone.delayMs, phone.remainingFrames);
+    if (memory.marker.script[0])
+        std::printf(" marker=%s/%u/%u", memory.marker.script.data(), memory.marker.frames,
+            static_cast<unsigned>(memory.marker.estimate));
     for (unsigned i = 0; i < memory.vehicles.size(); ++i) {
         const auto& car = memory.vehicles[i];
         const auto& dialogue = memory.dialogue[i];
@@ -901,20 +948,20 @@ std::optional<SlotFingerprint> FingerprintSlot(const std::filesystem::path& path
 }
 
 template<class ReadArena>
-void ReadCheckpointAssetWords(std::ifstream& file, std::uint64_t gpuOffset, std::uint64_t gpuSize,
+bool ReadCheckpointAssetWords(std::ifstream& file, std::uint64_t gpuOffset, std::uint64_t gpuSize,
                               const ReadArena& readArena, jp::ControlRestore& restore) {
     if (!gpuOffset || gpuSize < 8)
-        return;
+        return false;
     file.seekg(0, std::ios::end);
     const auto fileSize = file.tellg();
     if (fileSize < 0 || gpuOffset > static_cast<std::uint64_t>(fileSize) ||
         gpuSize != static_cast<std::uint64_t>(fileSize) - gpuOffset)
-        return;
+        return false;
     file.seekg(static_cast<std::streamoff>(gpuOffset), std::ios::beg);
     DWORD catalog[2];
     if (!file.read(reinterpret_cast<char*>(catalog), sizeof catalog) || catalog[0] != 0x38555047 ||
         catalog[1] > 1000000 || catalog[1] > (gpuSize - sizeof catalog) / 48)
-        return;
+        return false;
     std::unordered_set<DWORD> graphics;
     graphics.reserve(catalog[1]);
     std::uint64_t remaining = gpuSize - sizeof catalog;
@@ -922,14 +969,14 @@ void ReadCheckpointAssetWords(std::ifstream& file, std::uint64_t gpuOffset, std:
         DWORD object[12];
         if (remaining < sizeof object || !file.read(reinterpret_cast<char*>(object), sizeof object) ||
             object[11] > remaining - sizeof object)
-            return;
+            return false;
         graphics.insert(object[0]);
         file.seekg(object[11], std::ios::cur);
         remaining -= sizeof object + object[11];
     }
     // GPU8 also stores device state after its object records.
     if (!file || graphics.empty())
-        return;
+        return false;
 
     const auto readGlobal = [&](DWORD address, void* dest, size_t count) {
         file.seekg(136 + address - 0x680000, std::ios::beg);
@@ -941,7 +988,7 @@ void ReadCheckpointAssetWords(std::ifstream& file, std::uint64_t gpuOffset, std:
     std::unordered_set<DWORD> visited;
     std::vector<DWORD> words;
     bool overflow = false;
-    const auto scanArray = [&](DWORD ownerField, DWORD array, size_t length) {
+    const auto scanArray = [&](DWORD ownerField, DWORD array, size_t length, DWORD ownerValue = 0) {
         const DWORD alignment = (4 - (array & 3)) & 3;
         if (!array || length < alignment + 4 || overflow || visited.contains(array))
             return;
@@ -957,7 +1004,7 @@ void ReadCheckpointAssetWords(std::ifstream& file, std::uint64_t gpuOffset, std:
                 return;
             }
             restore.assetWords[restore.assetWordCount++] = {
-                ownerField, array, array + alignment + static_cast<DWORD>(i * 4), words[i]};
+                ownerField, ownerValue ? ownerValue : array, array + alignment + static_cast<DWORD>(i * 4), words[i]};
         }
     };
 
@@ -1047,8 +1094,239 @@ void ReadCheckpointAssetWords(std::ifstream& file, std::uint64_t gpuOffset, std:
             scanArray(sequence + 44, data[11], data[8] * (data[1] == 3 ? 16 : 10));
         }
     }
-    if (overflow)
+    if (overflow) {
         restore.assetWordCount = 0;
+        return false;
+    }
+
+    // JP RenderWare stores a skin pointer at geometry+0x60. Cover resident
+    // models that may spawn later and live clumps with outfit or mission variants.
+    const auto nonSkinWords = restore.assetWordCount;
+    std::unordered_set<DWORD> checkedGeometry;
+    const auto scanSkinClump = [&](DWORD clumpAddress) {
+        DWORD clump[3];
+        if (overflow || !readArena(clumpAddress, reinterpret_cast<BYTE*>(clump), sizeof clump) || (clump[0] & 255) != 2)
+            return;
+        for (DWORD link = clump[2], count = 0; link >= 0x40 && link != clumpAddress + 8 && count < 32; ++count) {
+            DWORD atomic[17], geometry[25];
+            if (!readArena(link - 0x40, reinterpret_cast<BYTE*>(atomic), sizeof atomic) ||
+                (atomic[0] & 255) != 1 || atomic[15] != clumpAddress)
+                break;
+            link = atomic[16];
+            if (!readArena(atomic[6], reinterpret_cast<BYTE*>(geometry), sizeof geometry) || (geometry[0] & 255) != 8)
+                continue;
+            const DWORD vertices = geometry[5], skinAddress = geometry[24];
+            // Guard numeric payloads on live instances too. Never include RW
+            // resource entries, material pointers or interleaved mesh headers.
+            const auto geo = atomic[6];
+            if (!vertices || vertices > 65535 || geometry[4] > 131072 ||
+                !geometry[6] || geometry[6] > 16 || geometry[7] > 8 ||
+                !checkedGeometry.insert(geo).second)
+                continue;
+            for (DWORD i = 0; i < geometry[6]; ++i) {
+                DWORD morph[7];
+                const auto target = geometry[23] + i * 28;
+                if (!geometry[23] || !readArena(target, reinterpret_cast<BYTE*>(morph), sizeof morph) ||
+                    morph[0] != geo)
+                    break;
+                scanArray(target + 20, morph[5], vertices * 12);
+                scanArray(target + 24, morph[6], vertices * 12);
+                scanArray(target, target + 4, 16, geo);
+            }
+            scanArray(geo + 44, geometry[11], geometry[4] * 8);
+            scanArray(geo + 48, geometry[12], vertices * 4);
+            for (DWORD uv = 0; uv < geometry[7]; ++uv)
+                scanArray(geo + 52 + uv * 4, geometry[13 + uv], vertices * 8);
+            DWORD skin[7];
+            if (!vertices || vertices > 65535 || !readArena(skinAddress, reinterpret_cast<BYTE*>(skin), sizeof skin))
+                continue;
+            const DWORD bones = skin[0], matrices = skin[3], indices = skin[5], weights = skin[6];
+            // Confirm the RW 3.x allocation layout before treating these bytes
+            // as inverse bind matrices, four float weights, and four bone IDs.
+            if (!bones || bones > 255 || !skin[1] || skin[1] > bones || !skin[4] || skin[4] > 4 ||
+                matrices % 16 || matrices < skin[2] || matrices - skin[2] < skin[1] ||
+                matrices - skin[2] > skin[1] + 15 ||
+                static_cast<std::uint64_t>(matrices) + bones * 64 != indices ||
+                static_cast<std::uint64_t>(indices) + vertices * 4 != weights)
+                continue;
+            scanArray(skinAddress + 12, matrices, bones * 64);
+            scanArray(skinAddress + 20, indices, vertices * 4);
+            scanArray(skinAddress + 24, weights, vertices * 16);
+        }
+    };
+    DWORD modelTable[6500];
+    const bool haveModelTable = readGlobal(jp::modelInfoTable, modelTable, sizeof modelTable);
+    if (haveModelTable) {
+        for (const DWORD model : modelTable) {
+            DWORD info[11];
+            if (model >= 0x680000 && model <= 0xA0E000 - sizeof info &&
+                readGlobal(model, info, sizeof info) && (info[0] == 0x6953E4 || model == modelTable[0]))
+                scanSkinClump(info[10]);
+        }
+    }
+    DWORD poolAddress, pool[3];
+    std::array<BYTE, jp::pedestrianPoolSize> flags;
+    if (readGlobal(jp::pedestrianPoolPointer, &poolAddress, sizeof poolAddress) &&
+        readArena(poolAddress, reinterpret_cast<BYTE*>(pool), sizeof pool) && pool[2] == flags.size() &&
+        readArena(pool[1], flags.data(), flags.size())) {
+        for (DWORD i = 0; i < flags.size() && !overflow; ++i) {
+            DWORD clumpAddress;
+            if (!(flags[i] & 0x80) && readArena(pool[0] + i * jp::pedestrianStride + 0x4C,
+                                              reinterpret_cast<BYTE*>(&clumpAddress), sizeof clumpAddress))
+                scanSkinClump(clumpAddress);
+        }
+    }
+    if (readGlobal(jp::vehiclePoolPointer, &poolAddress, sizeof poolAddress) &&
+        readArena(poolAddress, reinterpret_cast<BYTE*>(pool), sizeof pool) && pool[2] && pool[2] <= 1024) {
+        std::vector<BYTE> used(pool[2]);
+        if (readArena(pool[1], used.data(), used.size())) {
+            for (DWORD i = 0; i < pool[2] && !overflow; ++i) {
+                DWORD clumpAddress;
+                if (!(used[i] & 0x80) && readArena(pool[0] + i * jp::vehicleStride + 0x4C,
+                        reinterpret_cast<BYTE*>(&clumpAddress), sizeof clumpAddress))
+                    scanSkinClump(clumpAddress);
+            }
+        }
+    }
+    std::printf("geometry guard clump geometries=%zu catalog=%zu\n", checkedGeometry.size(), graphics.size());
+    if (overflow) {
+        return false;
+    } else if (restore.assetWordCount != nonSkinWords) {
+        std::printf("checkpoint skin words to restore candidates=%u\n", restore.assetWordCount - nonSkinWords);
+    }
+
+    if (!haveModelTable)
+        return false;
+    // JP CColModel has an explicit triangle count but no vertex count.
+    // Inspect only referenced geometry, never the cached triangle planes.
+    const auto collisionStart = restore.assetWordCount;
+    std::vector<WORD> faces;
+    unsigned meshes = 0;
+    for (size_t id = 0; id < std::size(modelTable); ++id) {
+        const DWORD model = modelTable[id];
+        DWORD col = 0, header[19];
+        if (model < 0x680000 || model > 0xA0E000 - 0x20 ||
+            !readGlobal(model + 0x1c, &col, sizeof col) ||
+            !readArena(col, reinterpret_cast<BYTE*>(header), sizeof header))
+            continue;
+        const DWORD n = header[11] & 0xffff, vertices = header[16], triangles = header[17];
+        if (!n || !vertices || !triangles || ((vertices | triangles) & 3) ||
+            visited.contains(triangles))
+            continue;
+        faces.resize(4 * n);
+        if (!readArena(triangles, reinterpret_cast<BYTE*>(faces.data()), n * 8))
+            return false;
+        DWORD high = 0;
+        for (DWORD j = 0; j < n; ++j)
+            for (DWORD k = 0; k < 3; ++k)
+                high = (std::max)(high, static_cast<DWORD>(faces[4*j+k]));
+        const DWORD bytes = (high + 1) * 12;
+        if ((vertices <= triangles && triangles - vertices < bytes) ||
+            (triangles < vertices && vertices - triangles < n * 8)) {
+            std::printf("collision guard invalid layout model=%zu faces=%lu high=%lu\n", id,n,high);
+            return false;
+        }
+        const auto first = restore.assetWordCount;
+        scanArray(col + 0x40, vertices, bytes);
+        scanArray(col + 0x44, triangles, n * 8);
+        if (overflow || !visited.contains(vertices) || !visited.contains(triangles))
+            return false;
+        ++meshes;
+        for (unsigned j = first; j < restore.assetWordCount; ++j) {
+            const auto& word = restore.assetWords[j];
+            std::printf("collision guard model=%zu field=%lx offset=%lu bits=%08lx\n",
+                id,word.ownerField-col,word.address-word.array,word.value);
+        }
+    }
+    std::printf("collision guard meshes=%u candidates=%u\n", meshes, restore.assetWordCount-collisionStart);
+    const auto beforeMap = restore.assetWordCount;
+    std::array<bool, std::size(modelTable)> simpleModel{};
+    overflow = false;
+    for (size_t id = 0; id < std::size(modelTable); ++id) {
+        const DWORD model = modelTable[id];
+        DWORD info[17];
+        if (model < 0x680000 || model > 0xA0E000 - sizeof info ||
+            !readGlobal(model, info, sizeof info))
+            continue;
+        // JP simple and time model records contain an array of atomic pointers.
+        if (info[0] != 0x695324 && info[0] != 0x695354 && info[0] != 0x6952F4)
+            continue;
+        simpleModel[id] = true;
+        const auto atomics = info[16] & 0xff;
+        if (!atomics || atomics > 3)
+            continue;
+        for (DWORD i = 0; i < atomics && !overflow; ++i) {
+            const auto atomic = info[10 + i];
+            DWORD asset[7], geo[24];
+            if (!readArena(atomic, reinterpret_cast<BYTE*>(asset), sizeof asset) || (asset[0] & 0xff) != 1 ||
+                !readArena(asset[6], reinterpret_cast<BYTE*>(geo), sizeof geo) || (geo[0] & 0xff) != 8 ||
+                !geo[5] || geo[5] > 65535 || geo[4] > 131072 || !geo[6] || geo[6] > 16 || geo[7] > 8)
+                continue;
+            for (DWORD j = 0; j < geo[6]; ++j) {
+                const DWORD target = geo[23] + j * 28;
+                DWORD morph[7];
+                if (!geo[23] || !readArena(target, reinterpret_cast<BYTE*>(morph), sizeof morph) || morph[0] != asset[6])
+                    break;
+                scanArray(target + 20, morph[5], geo[5] * 12);
+                scanArray(target + 24, morph[6], geo[5] * 12);
+            }
+            // Only packed triangle indices, vertex colors, and numeric UV arrays.
+            scanArray(asset[6] + 44, geo[11], geo[4] * 8);
+            scanArray(asset[6] + 48, geo[12], geo[5] * 4);
+            for (DWORD uv = 0; uv < geo[7]; ++uv)
+                scanArray(asset[6] + 52 + uv * 4, geo[13 + uv], geo[5] * 8);
+        }
+        if (overflow)
+            break;
+    }
+    if (overflow) {
+        return false;
+    } else if (restore.assetWordCount != beforeMap) {
+        std::printf("checkpoint map mesh words to restore candidates=%u\n", restore.assetWordCount - beforeMap);
+    }
+
+    // Static world entities keep separate RenderWare modeling and world
+    // matrices. Restoring the game's entity coordinates alone can leave the
+    // rendered instance at a corrupted position after the provider remap.
+    const auto beforeFrames = restore.assetWordCount;
+    overflow = false;
+    for (const DWORD poolGlobal : jp::entityPoolGlobals) {
+        constexpr DWORD stride = 0x64;
+        DWORD staticPoolAddress, staticPool[3];
+        if (!readGlobal(poolGlobal, &staticPoolAddress, sizeof staticPoolAddress) ||
+            !readArena(staticPoolAddress, reinterpret_cast<BYTE*>(staticPool), sizeof staticPool) ||
+            !staticPool[2] || staticPool[2] > 20000)
+            continue;
+        std::vector<BYTE> staticFlags(staticPool[2]);
+        if (!readArena(staticPool[1], staticFlags.data(), staticFlags.size()))
+            continue;
+        for (DWORD i = 0; i < staticPool[2] && !overflow; ++i) {
+            if (staticFlags[i] & 0x80)
+                continue;
+            DWORD fields[5];
+            if (!readArena(staticPool[0] + i * stride + 0x4c, reinterpret_cast<BYTE*>(fields), sizeof fields))
+                continue;
+            const DWORD atomicAddress = fields[0], id = fields[4] & 0xffff;
+            DWORD atomic[7], frame[2], geometryType;
+            if (id >= simpleModel.size() || !simpleModel[id] ||
+                !readArena(atomicAddress, reinterpret_cast<BYTE*>(atomic), sizeof atomic) ||
+                (atomic[0] & 0xff) != 1 ||
+                !readArena(atomic[6], reinterpret_cast<BYTE*>(&geometryType), sizeof geometryType) ||
+                (geometryType & 0xff) != 8 ||
+                !readArena(atomic[1], reinterpret_cast<BYTE*>(frame), sizeof frame) ||
+                (frame[0] & 0xff) != 0 || frame[1] != 0)
+                continue;
+            // The owner points to the frame, while each numeric row is inline.
+            for (DWORD offset = 16; offset < 144; offset += 16)
+                scanArray(atomicAddress + 4, atomic[1] + offset, 12, atomic[1]);
+        }
+    }
+    if (overflow) {
+        return false;
+    } else if (restore.assetWordCount != beforeFrames) {
+        std::printf("checkpoint transform words to restore candidates=%u\n", restore.assetWordCount - beforeFrames);
+    }
+    return true;
 }
 
 bool ReadCheckpointArena(std::ifstream& file, const std::array<DWORD, 34>& header,
@@ -1116,7 +1394,8 @@ bool ReadCheckpointArena(std::ifstream& file, const std::array<DWORD, 34>& heade
     file.clear();
     const auto gpuSize = static_cast<std::uint64_t>(header[24]) |
                          (static_cast<std::uint64_t>(header[25]) << 32);
-    ReadCheckpointAssetWords(file, gpuOffset, gpuSize, readArena, restore);
+    if (!ReadCheckpointAssetWords(file, gpuOffset, gpuSize, readArena, restore))
+        return false;
     // Scan the entity pools (building/dummy/object) for numeric words that collide
     // with the GPU catalog. The broad remap rewrites these at load, which misplaces
     // map objects. Record the clean (finite, small-float) snapshot words so the
@@ -1341,8 +1620,7 @@ bool ReadCheckpointTables(const std::filesystem::path& slot, const std::filesyst
             std::fflush(stdout);
         }
     }
-    ReadCheckpointArena(file, header, restore, floatRestore);
-    return true;
+    return ReadCheckpointArena(file, header, restore, floatRestore);
 }
 
 void WriteFingerprint(std::FILE* output, const SlotFingerprint& slot) {
@@ -2193,15 +2471,19 @@ void UnregisterFrameKeys() {
     for (const auto& hotkey : frameKeys)
         UnregisterHotKey(nullptr, hotkey.id);
     UnregisterHotKey(nullptr, mouseModeKey);
+    UnregisterHotKey(nullptr, cursorLockKey);
+    UnregisterHotKey(nullptr, undoKey);
     UnregisterHotKey(nullptr, continuousKey);
     UnregisterHotKey(nullptr, continuousShiftKey);
     for (const auto modifiers : stepModifiers)
         UnregisterHotKey(nullptr, modifiedStepBase + static_cast<int>(modifiers));
 }
 
-void RegisterFrameKeys(bool recordManual, bool repeatStep, bool& canToggleMouse, bool& canRecordContinuously) {
+void RegisterFrameKeys(bool recordManual, bool repeatStep, bool& canToggleMouse, bool& canRecordContinuously,
+                       bool& canToggleCursorLock) {
     canToggleMouse = false;
     canRecordContinuously = false;
+    canToggleCursorLock = false;
     for (const auto& hotkey : frameKeys) {
         const auto modifiers = repeatStep && hotkey.key == stepVk ? 0U : MOD_NOREPEAT;
         if (!RegisterHotKey(nullptr, hotkey.id, modifiers, hotkey.key)) {
@@ -2212,6 +2494,9 @@ void RegisterFrameKeys(bool recordManual, bool repeatStep, bool& canToggleMouse,
             return;
         }
     }
+    canToggleCursorLock = RegisterHotKey(nullptr, cursorLockKey, MOD_NOREPEAT, VK_END) != FALSE;
+    if (!canToggleCursorLock)
+        std::fprintf(stderr, "Could not register End for cursor lock (Windows error %lu).\n", GetLastError());
     for (const auto modifiers : stepModifiers) {
         if (!RegisterHotKey(nullptr, modifiedStepBase + static_cast<int>(modifiers), modifiers | MOD_NOREPEAT, stepVk))
             std::fprintf(stderr, "Could not register %s%s%sPage Down (Windows error %lu).\n",
@@ -2219,6 +2504,8 @@ void RegisterFrameKeys(bool recordManual, bool repeatStep, bool& canToggleMouse,
                          modifiers & MOD_SHIFT ? "Shift+" : "", GetLastError());
     }
     if (recordManual) {
+        if (!RegisterHotKey(nullptr, undoKey, MOD_CONTROL | MOD_NOREPEAT, 'Z'))
+            std::fprintf(stderr, "Could not register Ctrl+Z for undo (Windows error %lu).\n", GetLastError());
         canToggleMouse = RegisterHotKey(nullptr, mouseModeKey, MOD_CONTROL | MOD_NOREPEAT, freezeVk) != FALSE;
         if (!canToggleMouse)
             std::fprintf(stderr, "Could not register Ctrl+Insert for mouse mode (Windows error %lu).\n", GetLastError());
@@ -2238,7 +2525,6 @@ void UnregisterKeys() {
     UnregisterHotKey(nullptr, rewindDriveCheckpointKey);
     UnregisterHotKey(nullptr, seekKey);
     UnregisterHotKey(nullptr, timelineKey);
-    UnregisterHotKey(nullptr, cursorLockKey);
     UnregisterFrameKeys();
     UnregisterMouseKeys();
 }
@@ -2919,12 +3205,12 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         }
         report.movieRetailEnabled = true;
     }
-    const bool confineCursor = std::filesystem::is_regular_file(directory / L"confine-cursor.v1", error);
-    bool lockStepCursor = std::filesystem::is_regular_file(directory / L"lock-step-cursor.v1", error);
-    if (lockStepCursor && !RegisterHotKey(nullptr, cursorLockKey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_INSERT)) {
-        Note("Frame-step cursor lock unavailable. Ctrl+Alt+Insert is already in use.");
-        lockStepCursor = false;
-    }
+    const bool unattended = std::filesystem::is_regular_file(directory / L"background-verify.v1", error);
+    if (unattended && (!retake || !batchFrames || !movie || draft || jp::Read(report.constantRng)))
+        return false;
+    const bool confineCursor = !unattended && std::filesystem::is_regular_file(directory / L"confine-cursor.v1", error);
+    const bool lockStepCursor = !unattended && std::filesystem::is_regular_file(directory / L"lock-step-cursor.v1", error);
+    std::optional<bool> cursorLockOverride;
     report.rebaseCheckpointDirectory = imported &&
         std::filesystem::is_regular_file(directory / L"rebase-checkpoint-directory.v1", error);
     CursorConfinement cursorConfinement;
@@ -2961,9 +3247,10 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     bool gameFocused = GetForegroundWindow() == window;
     bool canToggleMouse = false;
     bool canRecordContinuously = false;
+    bool canToggleCursorLock = false;
     const bool repeatStep = report.missionAudioClock.count != 0;
     if (gameFocused)
-        RegisterFrameKeys(recordManual, repeatStep, canToggleMouse, canRecordContinuously);
+        RegisterFrameKeys(recordManual, repeatStep, canToggleMouse, canRecordContinuously, canToggleCursorLock);
     bool queuedMouse = preciseMouse && RegisterMouseKeys();
     InterlockedExchange(&report.controlCursor, 0);
     InterlockedExchange(&report.controlParked, 0);
@@ -2985,7 +3272,8 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     if (confineCursor)
         Note("TAS cursor confinement enabled for focused play and continuous recording.");
     if (lockStepCursor)
-        Note("Frame-step cursor lock enabled. Ctrl+Alt+Insert releases or locks the mouse.");
+        Note("Automatic cursor lock enabled for frame stepping.");
+    Note("Press End while Vice City is focused to lock or release the mouse.");
     Note(restoreCheckpointRng ? "Checkpoint RNG mode enabled for slot 1." : "Checkpoint RNG observation mode.");
     if (movie || recordManual || recordDrive)
         std::printf("mission audio hooks=%02x engine audio hook=%u\n", report.missionAudioHooks,
@@ -3068,6 +3356,10 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         return nativeDialogueFrom && static_cast<unsigned>(batchOffset) >= nativeDialogueFrom - 1;
     };
     const auto armPlayback = [&](const jp::ControlBoundary& start, DWORD count) {
+        if (unattended && !report.verificationWindow) {
+            UnregisterKeys();
+            report.verificationWindow = window;
+        }
         requested = start;
         deadline = GetTickCount64() + jp::PlaybackBudget(count) + 500;
         std::fflush(stdout);
@@ -3109,6 +3401,12 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     LONG rewindStart = 0;
     std::optional<ContinuousRecording> continuous;
     std::optional<TimelineReview> review;
+    const auto cursorModes = [&](bool parked) {
+        const auto command = jp::Read(report.command);
+        const bool playing = command == jp::Run || (continuous && !continuous->stopReason);
+        const bool stepping = !continuous && !review && ((command == jp::Freeze && parked) || IsStep(pending));
+        return std::pair{confineCursor && playing, lockStepCursor && stepping};
+    };
     std::optional<TimelineRequest> timelineOperation;
     std::optional<unsigned> timelineSaveSlot;
     // Imported runs seed a disk-only provider slot at startup. Never save over
@@ -3155,7 +3453,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     std::optional<TelemetryHud> telemetryHud;
     bool showDesktopTools = true;
     TasWindowPlacement desktopTools;
-    if (recordManual) {
+    if (recordManual && !unattended) {
         hud.emplace();
         telemetryHud.emplace();
         InterlockedExchange(&report.liveTelemetryEnabled, 1);
@@ -3376,6 +3674,36 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         if (timelineWindow)
             timelineWindow->Notice(std::move(message));
     };
+    const auto undoRerecord = [&] {
+        if (continuous || review || timelineOperation || pending != None || !checkpoint || movie || !Parked(report)) {
+            Note("Freeze at a gameplay boundary before using Undo.");
+            return;
+        }
+        const auto invalidAfter = timeline.Undo();
+        if (!invalidAfter) {
+            Note("There is no rerecord to undo.");
+            return;
+        }
+        expireCheckpointsAfter(checkpoint->boundary.cursor + static_cast<LONG>(*invalidAfter));
+        // The parked world may belong to the discarded take. Require a verified seek before another input.
+        movieNextCursor.reset();
+        restoredCheckpoint = false;
+        boundaryTake = timeline.branching;
+        movieReplayPreview = false;
+        mouseX = mouseY = 0;
+        lastAmmoSpent = 0;
+        shotCadence = {};
+        hudInput.reset();
+        restoreHintCursor.reset();
+        if (timelineWindow) {
+            timelineWindow->FollowCurrent(timeline.branching);
+            timelineWindow->Notice(ui::Text(L"Inputs restored. Seek or play from a checkpoint.", L"已恢复输入。请跳转到检查点或从该处回放。"));
+        }
+        std::printf("rerecord undone take=%s frames=%zu changedAfter=%zu\n",
+                    timeline.branching ? "alternate" : "original", timeline.FrameCount(timeline.branching), *invalidAfter);
+        std::fflush(stdout);
+        MessageBeep(MB_OK);
+    };
     LONG observedInterruptions = 0;
     LONG observedClockRejected = jp::Read(report.clockRejected);
     LONG observedKeyboardOverflow = jp::Read(report.controlKeyOverflow);
@@ -3434,10 +3762,20 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         }
         const bool focused = GetForegroundWindow() == window;
         providerKey.Poll(GetTickCount64(), focused);
-        if (focused != gameFocused) {
+        if (unattended && report.verificationWindow) {
+            static bool announced = false;
+            if (jp::Read(report.verificationGuard) < 0) {
+                Note("Background verification guard failed.");
+                break;
+            }
+            if (!announced && jp::Read(report.verificationGuard) == 1) {
+                announced = true;
+                Note("Background verification ready. Switch to another window now.");
+            }
+        } else if (focused != gameFocused) {
             gameFocused = focused;
             if (focused)
-                RegisterFrameKeys(recordManual, repeatStep, canToggleMouse, canRecordContinuously);
+                RegisterFrameKeys(recordManual, repeatStep, canToggleMouse, canRecordContinuously, canToggleCursorLock);
             else {
                 cursorConfinement.Update(window, false);
                 UnregisterFrameKeys();
@@ -3634,9 +3972,12 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 }
                 else
                     std::printf("movie verification: %ld frames match\n", played);
-                if (retake)
+                if (retake && !unattended)
                     succeeded = beginRetake(played, *boundary, retakeInput);
             }
+            if (unattended)
+                std::printf("background frames=%ld focusLosses=%ld guard=%ld\n",
+                    jp::Read(report.backgroundFrames), jp::Read(report.focusLosses), jp::Read(report.verificationGuard));
             std::printf("drive %s pass=%u frames=%ld error=%ld\n", succeeded ? "complete" : "failed",
                         drivePass, played, jp::Read(report.playbackError));
             std::fflush(stdout);
@@ -3944,9 +4285,9 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                          expected->sample.gameplay == frame.gameplay && expected->sample.rngValid &&
                          expected->sample.rngSeed == frame.rngSeed);
                     if (matchesPrefix) {
-                        if (timeline.Record(index, requested.cursor, frame, boundary->player.weapon,
-                                            shotCadence, lastAmmoSpent, timedDialogueChanged))
-                            expireCheckpointsAfter(requested.cursor);
+                        if (const auto changed = timeline.Record(index, requested.cursor, frame, boundary->player.weapon,
+                                                                 shotCadence, lastAmmoSpent, timedDialogueChanged))
+                            expireCheckpointsAfter(checkpoint->boundary.cursor + static_cast<LONG>(*changed));
                         if (movieStep) {
                             movieNextCursor = boundary->cursor;
                             boundaryTake = timeline.branching;
@@ -4139,6 +4480,11 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                                                  donorRepairsDisabled ? std::filesystem::path{} :
                                                      CheckpointPath(directory, 1),
                                                  report.controlRestore, report.floatRestore);
+                        if (!report.controlRestore.restorePathConnections) {
+                            Note("Geometry guard rejected incomplete checkpoint data. Restart from a verified snapshot.");
+                            passed = false;
+                            break;
+                        }
                         // The address-keyed float pass is unsafe by default: with
                         // ForceRecreate the provider re-creates objects at new
                         // addresses, so snapshot addresses no longer hold the same
@@ -4394,6 +4740,26 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 review->stop = true;
             clickedAction.reset();
         }
+        if (clickedAction && clickedAction->action == TimelineAction::Undo) {
+            if (focused)
+                undoRerecord();
+            clickedAction.reset();
+        }
+        if (clickedAction && clickedAction->action == TimelineAction::MarkFrame) {
+            if (focused && boundary && checkpoint && !movie && !timelineOperation && !continuous &&
+                !review && pending == None && clickedAction->frame > 0 &&
+                static_cast<std::size_t>(clickedAction->frame) <= timeline.FrameCount(clickedAction->alternate)) {
+                auto& markers = clickedAction->alternate ? timeline.alternateCheckpoints : timeline.originalCheckpoints;
+                if (markers.insert(clickedAction->frame).second) {
+                    std::printf("timeline frame marked take=%s frame=%ld\n",
+                                clickedAction->alternate ? "alternate" : "original", clickedAction->frame);
+                    std::fflush(stdout);
+                    timelineWindow->Notice(ui::Text(L"Frame marked. Seek replays from the earlier save.",
+                                                    L"已标记。跳转时会从较早的状态回放。"));
+                }
+            }
+            clickedAction.reset();
+        }
         if (clickedAction && clickedAction->action == TimelineAction::Export) {
             if (!continuous && !review && !timelineOperation && pending == None && movieSettings && !movie &&
                 !timeline.original.empty()) {
@@ -4529,15 +4895,23 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             const bool coarseMouse = key > coarseMouseKeyBase && key < coarseMouseKeyBase + std::size(mouseKeys);
             const auto rawAction = modifiedStep ? 2 : coarseMouse ? key - coarseMouseKeyBase + mouseKeyBase : key;
             const auto action = rawAction == continuousShiftKey ? static_cast<WPARAM>(continuousKey) : rawAction;
+            // Never let a modified Insert fall through to the plain freeze toggle.
+            if (action == 1 &&
+                ((GetAsyncKeyState(VK_CONTROL) & 0x8000) || (GetAsyncKeyState(VK_MENU) & 0x8000) ||
+                 (GetAsyncKeyState(VK_SHIFT) & 0x8000)))
+                continue;
             if (action == timelineKey) {
                 showDesktopTools = !showDesktopTools;
                 continue;
             }
             if (action == cursorLockKey) {
-                lockStepCursor = !lockStepCursor;
-                if (!lockStepCursor && !confineCursor)
-                    cursorConfinement.Update(window, false);
-                Note(lockStepCursor ? "Frame-step cursor lock enabled." : "Frame-step cursor lock disabled.");
+                const auto [playingLock, stepLock] = cursorModes(boundary.has_value());
+                cursorLockOverride = !cursorLockOverride.value_or(playingLock || stepLock);
+                Note(*cursorLockOverride ? "End: mouse lock enabled." : "End: mouse lock released.");
+                continue;
+            }
+            if (action == undoKey) {
+                undoRerecord();
                 continue;
             }
             if (review) {
@@ -4993,7 +5367,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             const auto armedSlot = pending == Save || pending == Load ? std::optional{operationSlot} : std::nullopt;
             const ControlHudState hudState{phase, frame,
                 mouseX, mouseY, queuedMouse && !continuous, canToggleMouse, canRewind,
-                timelineWindow ? std::nullopt : hudInput, seekFrame, canRecordContinuously,
+                timelineWindow ? std::nullopt : hudInput, seekFrame, canRecordContinuously, canToggleCursorLock,
                 {selectedSlot, slotHasFile, armedSlot, frames[selectedSlot - 1]}};
             const auto layout = showDesktopTools ? desktopTools.Update(window, hudState, timelineWindow.has_value()) :
                                                    TasWindowLayout{};
@@ -5023,20 +5397,19 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                     phase == HudPhase::NeedRestore, retaking, canSavePoint && !checkpoint, seekingEnabled,
                     (seekingEnabled && selected > 0 && (!entry || entry->sample.retail.modeAfter == 0)) ||
                         (canSavePoint && (!checkpoint || movieNextCursor == boundary->cursor) && !length),
-                    seekingEnabled && length > 0, review.has_value(), idle && !timeline.original.empty(), hasAlternate},
+                    seekingEnabled && length > 0, review.has_value(), idle && !timeline.original.empty(), hasAlternate,
+                    frozen && timeline.CanUndo()},
                     layout.timeline, gameFocused);
             }
             hud->Update(hudState, layout.controls, layout.compact, gameFocused);
             telemetryHud->Update({phase, frame, telemetry.player, telemetry.ammoSpent, telemetry.shotTiming,
-                pickupCycle, cutscene, telemetry.memory, scriptCommandsText}, layout.telemetry, gameFocused);
+                pickupCycle, cutscene, telemetry.memory, scriptCommandsText,
+                jp::Read(report.traceScriptCommands) != 0}, layout.telemetry, gameFocused);
         }
-        if (confineCursor || lockStepCursor) {
-            const auto command = jp::Read(report.command);
-            const bool playing = command == jp::Run || (continuous && !continuous->stopReason);
-            const bool stepping = !continuous && !review &&
-                ((command == jp::Freeze && boundary.has_value()) || IsStep(pending));
-            cursorConfinement.Update(window, focused && !quit &&
-                ((confineCursor && playing) || (lockStepCursor && stepping)), lockStepCursor && stepping);
+        if (confineCursor || lockStepCursor || cursorLockOverride.has_value()) {
+            const auto [playingLock, stepLock] = cursorModes(boundary.has_value());
+            const bool enabled = cursorLockOverride.value_or(playingLock || stepLock);
+            cursorConfinement.Update(window, focused && !quit && enabled, cursorLockOverride.value_or(stepLock));
         }
         if (continuous || review) {
             LARGE_INTEGER due{};
@@ -5064,7 +5437,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             std::fflush(stdout);
         }
     }
-    if (confineCursor || lockStepCursor)
+    if (confineCursor || lockStepCursor || cursorLockOverride.has_value())
         cursorConfinement.Update(window, false);
     if (pending != None)
         passed = false;

@@ -1,14 +1,16 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string] $GameDirectory = 'E:\GTAVCjpcopy',
     [string] $SavestateDirectory = 'E:\GTA Vice City Savestates',
     [switch] $SavestateWindowed,
     [switch] $DiskCheckpointLoads,
+    [switch] $ReuseCheckpointGraphics,
     [ValidateSet('Default', 'Framed', 'Borderless')][string] $GameWindowStyle = 'Default',
     [ValidateRange(-32768, 32767)][int] $GameWindowX,
     [ValidateRange(-32768, 32767)][int] $GameWindowY,
     [switch] $Control,
     [switch] $PrepareOnly,
+    [switch] $FromFrameZero,
     [switch] $ResultJson,
     [switch] $CheckpointRng,
     [switch] $DriveTest,
@@ -63,6 +65,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($DiskCheckpointLoads -and $ReuseCheckpointGraphics) {
+    throw 'Choose disk recreation or reuse of same-session graphics.'
+}
 if ($ResultJson) { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }
 $experimentalPatches = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'build\experimental-optional-patches.v1') -PathType Leaf
 $crossPluginReplay = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'build\experimental-cross-plugin-replay.v1') -PathType Leaf
@@ -721,7 +726,8 @@ if ($sourceRun) {
                 }
             }
             $snapshotIndex = $sourceMovie + '.snapshots.v1'
-            if ((Test-Path -LiteralPath $snapshotIndex -PathType Leaf) -and
+            if ($FromFrameZero) { $manifest.FromFrameZero = $true }
+            if (!$FromFrameZero -and (Test-Path -LiteralPath $snapshotIndex -PathType Leaf) -and
                 (Get-Item -LiteralPath $snapshotIndex).Length -le 7400096) {
                 $points = @(Get-Content -LiteralPath $snapshotIndex)
                 if ($points.Count -gt 1 -and $points[0] -ieq "VCTASJP-SNAPSHOTS1 $($manifest.MovieSHA256)") {
@@ -863,7 +869,7 @@ if ($PreviewWithoutFade) {
     $manifest.PreviewWithoutFade = $true
     Set-Content -LiteralPath (Join-Path $runDirectory 'preview-without-fade.v1') -Value 'VCTASJP-PREVIEW-FADE1' -Encoding Ascii
 }
-if ($DiskCheckpointLoads) {
+if ($DiskCheckpointLoads -or $ReuseCheckpointGraphics) {
     # Keep the provider fingerprint tied to the original configuration. The
     # disk loader checks the arena base and used size, not the old reservation.
     $arenaSetting = [regex]::new('(?im)^[ \t]*ArenaMB[ \t]*=[ \t]*(\d+)[ \t]*(?:[;#][^\r\n]*)?(?=\r?$)')
@@ -911,20 +917,22 @@ if ($DiskCheckpointLoads) {
     }
     $labSection = [regex]::new('(?im)^[ \t]*\[Lab\][^\r\n]*(?:\r?\n|$)(?:(?![ \t]*\[)[^\r\n]*(?:\r?\n|$))*')
     $setting = [regex]::new('(?im)^[ \t]*ForceRecreate[ \t]*=[^\r\n]*')
+    $recreateSetting = if ($ReuseCheckpointGraphics) { 'ForceRecreate=0' } else { 'ForceRecreate=1' }
     if ($labSection.IsMatch($launcherConfig)) {
         $launcherConfig = $labSection.Replace($launcherConfig, {
             param($match)
             if ($setting.IsMatch($match.Value)) {
-                return $setting.Replace($match.Value, 'ForceRecreate=1')
+                return $setting.Replace($match.Value, $recreateSetting)
             }
             return $match.Value.TrimEnd([char[]]"`r`n") +
-                "`r`nForceRecreate=1`r`n"
+                "`r`n$recreateSetting`r`n"
         }, 1)
     } else {
-        $launcherConfig = $launcherConfig.TrimEnd([char[]]"`r`n") + "`r`n`r`n[Lab]`r`nForceRecreate=1"
+        $launcherConfig = $launcherConfig.TrimEnd([char[]]"`r`n") + "`r`n`r`n[Lab]`r`n$recreateSetting"
     }
     Set-Content -LiteralPath $stagedProviderIni -Value $launcherConfig -Encoding Ascii
-    $manifest.DiskCheckpointLoads = $true
+    $manifest.DiskCheckpointLoads = !$ReuseCheckpointGraphics
+    $manifest.ReuseCheckpointGraphics = $ReuseCheckpointGraphics.IsPresent
     $manifest.StagedSavestateIniSHA256 = (Get-FileHash -LiteralPath $stagedProviderIni).Hash
     Set-Content -LiteralPath (Join-Path $runDirectory 'disk-checkpoint-loads.v1') -Value 'VCTASJP-DISK1' -Encoding Ascii
 }

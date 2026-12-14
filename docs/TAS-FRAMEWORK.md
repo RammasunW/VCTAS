@@ -112,9 +112,13 @@ command the VM executed in the last frame that executed any:
 
 ```
 generl1 n=7
-04A2(00D6) 04B8(0038) 04C4(00D6)
-04E6(00DB) 04FF(00D6) 0508(0002)
+1186(00D6) 1208(0038)
+1220(00D6) 1254(00DB)
 ```
+
+The number before parentheses is decimal. For commands in the mission segment,
+it is the VM offset minus 225,512. Main-script offsets use their own segment
+origin. Opcodes in parentheses use hexadecimal.
 
 The list is **sticky**: it keeps the last non-empty frame so it does not flicker
 while stepping. It exists because a single IP sample only shows the last command of
@@ -122,6 +126,21 @@ a frame; inside a `WAIT 0` polling loop the offset looks frozen. Seeing the full
 command list makes script skip windows visible (for example the `general1` cutscene
 skip: the loop's command count changes when the player enters the trigger area, and
 the next button press takes the `GOTO` branch).
+
+### Mission marker check
+
+**Marker check** follows the closest recognized mission-start thread within 30
+game units. The clock estimates the number of gameplay updates until its next
+position check at a nominal 30 FPS. The game also checks whether the player is
+active, free to start a mission, and controllable. The visible marker indicates
+where to go. The mission thread checks the scripted 3D volume.
+
+In JP `main.scm`, Cop Land (`PRO3`) waits on the 250 ms variable at `0x5c`, calls
+the 3D player-position check at `0xC821`, and launches mission 33 at `0xC88C`
+when the conditions pass. The normal loop polls about every eight updates.
+**Next frame** means the thread's deadline has arrived. A dash means no nearby
+supported loop was found. Special mission triggers can use other conditions and
+waits. [Script scheduler reference](https://github.com/mrxenginner/reVC/blob/miami/src/control/Script.cpp#L914-L953)
 
 ### Hotkeys
 
@@ -136,6 +155,7 @@ the next button press takes the `GOTO` branch).
 | `F10` | Finish and export |
 | `F11` then `F9` | Rewind one frame (while frozen) |
 | `Ctrl+F10` | Show/hide the TAS windows |
+| `Ctrl+Z` | Undo the last rerecord while frozen (also available on the timeline) |
 | `Ctrl+Insert` | Toggle mouse mode |
 
 ## Workflows
@@ -146,6 +166,12 @@ Save further checkpoints at mission boundaries.
 
 **Retake an error.** `Insert` → `F8`/`F9` on a checkpoint → play the correction →
 keep recording. The branch splices into the same movie.
+
+**Undo an accidental rerecord.** Stop recording and press `Ctrl+Z` or click
+**Undo** on the timeline. This recovers the previous take's inputs and archived
+checkpoint markers. Select a checkpoint or frame and use **Seek** or **Play from
+here** to restore the in-game state before recording again. Undo covers the most
+recent edit to existing inputs and is available while the recording session is open.
 
 **Recover controls from an old movie.** `tas-extract-trace` produces a TSV; launch
 with `-Retake -PreviewFrame <start> -ControlTrace <tsv>`. The controller replays the

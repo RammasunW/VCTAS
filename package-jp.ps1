@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $OpeningReference,
     [switch] $ExperimentalOptionalPatches,
@@ -47,6 +47,8 @@ $paths = [ordered]@{
     'README.md' = 'SHARING.md'
     'README.zh-CN.md' = 'README.zh-CN.md'
     'launch-jp.ps1' = 'launch-jp.ps1'
+    'verify-recovery.ps1' = 'verify-recovery.ps1'
+    'verification-helpers.ps1' = 'verification-helpers.ps1'
     'probe-jp.ps1' = 'probe-jp.ps1'
     'inspect-exe.ps1' = 'inspect-exe.ps1'
     'new-drive-trace.ps1' = 'new-drive-trace.ps1'

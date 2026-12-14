@@ -4,9 +4,10 @@ Toolchain for tool-assisted speedruns of **Grand Theft Auto: Vice City** on the
 **Capcom 2004 Japanese x86 retail build** — frame control, checkpoint-based
 authoring, and frame-exact verification of long runs.
 
-The target category is NoSSU (no save-loading inside the run), at roughly 47:50
-(≈86,100 frames at 30 Hz). The original executable is never patched; the savestate
-provider is used unmodified.
+**Experimental.** A full NoSSU take was recorded, but its frame-zero replay
+diverged. Back up the entire run folder before editing a long take. See
+[known limitations and recovery](docs/LIMITATIONS.md) and the
+[简体中文说明](README.zh-CN.md).
 
 ## Status
 
@@ -15,13 +16,20 @@ provider is used unmodified.
 | Frame stepping, freeze/resume, 30 fps continuous recording | Working |
 | Checkpoint save/load, retakes, timeline playback | Working |
 | Movie format, offline inspector/comparer, batched verification | Working |
-| Savestate damage repairs (transmission, streaming, entities, model arrays, collision, path tables) | Working |
-| Long-run verification | 20,166-frame take replayed frame-exact |
-| Checkpoint cleanliness | `tainted=0` across repeated save/load cycles |
+| Savestate damage repairs (transmission, streaming, entities, model arrays, collision, path tables) | Partial coverage |
+| Long-run verification | 86,326 frames recorded. First RNG mismatch at 70,116 |
+| Checkpoint cleanliness | Graphics corruption, stalls and crashes can recur after loads |
 | Ped pool / ped instance state | Not covered |
 | HUD message state (e.g. mission banner) | Cosmetic, not part of the gameplay digest |
 
 ## Features
+
+- **Save menu** — advance with Page Down. Hold Escape for one step to cancel,
+  then release it. The movie records the menu frames. Confirming an actual save
+  is untested and could overwrite a game slot on replay.
+- **Verify in background** — use windowed mode and keep the game focused until
+  the readiness message. The verifier starts at the initial snapshot, skips
+  later checkpoints and closes the game when finished.
 
 - **Frame-exact control** — step one frame, freeze at a verified boundary, resume
   at 30 fps; the controller only mutates state at boundaries.
@@ -30,7 +38,7 @@ provider is used unmodified.
   `prefix + corrected branch`, so it still starts at frame 0.
 - **Verification** — per-frame input, gameplay-digest and RNG comparison in
   1,000-frame batches, with the first differing frame and component reported.
-- **Savestate repair layer** — after every load the controller repairs the damage
+- **Savestate repair layer** — the controller checks for selected damage
   caused by the provider's word-pattern graphics remap. See
   [docs/SAVESTATE-FIXES.md](docs/SAVESTATE-FIXES.md).
 - **Script command monitor** — `-TraceScriptCommands` shows every script command
@@ -75,8 +83,13 @@ deliberate negative case).
    - **Home** or **Shift+Home** — start / stop continuous 30 fps recording
    - **F4** then **F5** — save checkpoint into the selected slot
    - **F8** then **F9** — load the selected checkpoint
+   - **Ctrl+Z** or **Undo** in the timeline — recover the take before the last rerecord while frozen
    - **F10** — finish and export
 4. Export produces `movie.vctas` and, for retakes, `branch.vctas`.
+
+Undo restores the previous inputs and archived checkpoint markers. After undoing,
+seek to a frame or click **Play from here** to load the restored take in-game. The
+controller keeps one undo per recording session.
 
 Full key list and workflows: [docs/TAS-FRAMEWORK.md](docs/TAS-FRAMEWORK.md).
 
@@ -123,7 +136,7 @@ tas/
   the direction of the project owner.
 - **[gta_savestates](https://github.com/Crab1k/gta_savestates)** by **Crab1k** — the
   savestate provider this toolchain integrates with. It is installed separately,
-  used unmodified, and is **not** bundled or redistributed here. All credit for the
+  and is **not** bundled or redistributed here. All credit for the
   savestate implementation (SSS3 v5 format, graphics-object recreation, checkpoint
   save/load) belongs to its author.
 - **[plugin-sdk](https://github.com/DK22Pac/plugin-sdk)** by **DK22Pac** and
