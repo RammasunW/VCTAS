@@ -394,7 +394,7 @@ $gameRoot = Split-Path -LiteralPath $game
 $gameFiles = [ordered]@{}
 foreach ($name in (@('gta-vc.exe') + $patchFiles + @('Mss32.dll', 'data\main.scm'))) {
     $path = Join-Path $gameRoot $name
-    if ($experimentalPatches -and $name -in $patchFiles -and !(Test-Path -LiteralPath $path -PathType Leaf)) {
+    if (($name -eq 'd3d8.dll' -or ($experimentalPatches -and $name -in $patchFiles)) -and !(Test-Path -LiteralPath $path -PathType Leaf)) {
         continue
     }
     $gameFiles[$name] = (Get-FileHash -LiteralPath $path).Hash
@@ -403,8 +403,9 @@ $pluginFiles = if ($experimentalPatches) { Get-PluginFiles $gameRoot $gameFiles 
 $hasSpeedrunSilentPatch = $gameFiles.Contains('SpeedrunSilentPatchVC.asi') -or
     [bool]($pluginFiles.Keys | Where-Object { [IO.Path]::GetFileName($_) -eq 'SpeedrunSilentPatchVC.asi' } | Select-Object -First 1)
 $patchDifferences = @(
-    if ($experimentalPatches -and $sourceRun) {
+    if ($sourceRun) {
         foreach ($name in $patchFiles) {
+            if (!$experimentalPatches -and $name -ne 'd3d8.dll') { continue }
             if ($sourceManifest.GameFiles.$name -ne $gameFiles[$name]) { $name }
         }
     }

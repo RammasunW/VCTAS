@@ -1,5 +1,7 @@
 # Replay and checkpoint limitations
 
+The strict replay results below refer to the original 86,326-frame take. The later 86,355-frame take completed a frame-zero replay in one process using the dedicated RNG-assisted build. See [current known issues](RELEASE-KNOWN-ISSUES.md) for release guidance.
+
 Status on 13 December 2026 · Japanese Capcom 2004 retail executable · 30 Hz
 
 ## What the long run established

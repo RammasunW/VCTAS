@@ -2,7 +2,7 @@
 
 ## 当前限制（2026-12-13）
 
-**已完成录制，尚未通过全程校验。** NoSSU 录像共 86,326 帧。从第 0 帧开始回放时，前 70,115 帧通过校验，第 70,116 帧的输入和已检查的游戏状态一致，但随机数状态首次出现差异。到第 71,000 帧为止，游戏状态摘要仍然一致。后续尚未验证。局部读档回放通过，不能证明全程同步。
+**已完成 86,355 帧 NoSSU 录像。** 专用构建曾从第 0 帧连续回放到结束，并记录了 RNG 校正。通用启动器仍需全程实测。严格校验和辅助回放是两种不同的模式。
 
 - 反复读档可能导致人物或建筑拉伸、贴图丢失、模型加载卡死，甚至崩溃。尚无证据证明画面异常导致了这次随机数差异。发现异常时先导出录像并备份整个运行目录，重启游戏，从更早的可靠存档或第 0 帧回放。不要覆盖唯一的存档。
 - 选择窗口模式和“后台校验”，等待就绪提示后再切换窗口。校验从初始快照开始，跳过中途存档。保留 control 日志和 savestate.log。OBS 游戏捕获曾引发崩溃，可改用窗口捕获。
@@ -13,7 +13,7 @@
 
 ## 安装与设置
 
-1. 准备日版游戏。标准版需要安装 [d3d8to9 v1.16.0](https://github.com/crosire/d3d8to9/releases/tag/v1.16.0) 和 [Speedrun SilentPatch Build 13 的罪恶都市版](https://github.com/Grovespaz/SpeedrunSilentPatch/releases/tag/SSP-Build-13)。如果压缩包内有 `OPTIONAL-PATCHES.md`，请参照其中的实验版说明。先启动一次游戏，设置好分辨率并确认可以正常进入，然后关闭游戏。
+1. 准备匹配的日版游戏。**d3d8to9 为可选项。** 已测试的日版配置可使用原生 Direct3D 8。需要 Direct3D 9 兼容性或想测试 OBS 游戏采集时，可在独立游戏目录试用 [d3d8to9](https://github.com/crosire/d3d8to9)。用原生 Direct3D 8 时建议使用 OBS 窗口采集。标准配置使用 [Speedrun SilentPatch Build 13 的罪恶都市版](https://github.com/Grovespaz/SpeedrunSilentPatch/releases/tag/SSP-Build-13)。压缩包若有 [可选补丁说明](OPTIONAL-PATCHES.md)，可查看其他已测试配置。先启动游戏，设置与录像相同的分辨率，再关闭游戏。
 2. 向 [Crab1k](https://github.com/Crab1k/gta_savestates) 获取罪恶都市日版即时存档工具。准备好同一文件夹内的 `GTAVC-Savestates.exe`、`savestate.dll` 和 `savestate.ini`，使用默认的 F5、F6、F7、F9 键位。需要自行从已获授权的源码打包时，可参考作者仓库中的 `GTAVC-Savestates.zip` 打包说明。
 3. 把整个 TAS 压缩包解压到可写入的本地文件夹。保留 `build` 和同级的 PowerShell 脚本，也要保留 `tas-launcher.exe` 旁的 `.config` 文件。若确认压缩包来源可信，但 Windows 屏蔽了下载的脚本，可在解压前打开压缩包的**属性**并选择**解除锁定**。Windows 的 PowerShell 执行策略仍然适用。
 4. 双击 `build\tas-launcher.exe`。打开**设置…（Setup…）**，选择直接包含 `gta-vc.exe` 的游戏文件夹，以及直接包含即时存档工具的文件夹。在**语言（Language）**中选择**自动（跟随 Windows）**、**English** 或**简体中文**，然后点击**保存设置**。更改界面语言时，启动器会重新打开。下次启动的 TAS 控制台、时间轴和录像检查器会使用所选语言。
