@@ -141,7 +141,7 @@ internal sealed class InstallFolders
             return text("Choose the JP game and savestate provider folders.", "请选择日版游戏文件夹和即时存档工具文件夹。");
         var gameFiles = new[] { "gta-vc.exe", "Mss32.dll", @"data\main.scm" };
         if (!optionalPatches)
-            gameFiles = gameFiles.Concat(RecordingLauncher.PatchFiles).ToArray();
+            gameFiles = gameFiles.Concat(RecordingLauncher.PatchFiles.Where(name => name != "d3d8.dll")).ToArray();
         foreach (string file in gameFiles)
             if (!File.Exists(Path.Combine(GameDirectory, file)))
                 return String.Format(text("The Vice City folder needs {0}.", "游戏文件夹中缺少 {0}。"), file);

@@ -4,10 +4,13 @@ Toolchain for tool-assisted speedruns of **Grand Theft Auto: Vice City** on the
 **Capcom 2004 Japanese x86 retail build** — frame control, checkpoint-based
 authoring, and frame-exact verification of long runs.
 
-**Experimental.** A full NoSSU take was recorded, but its frame-zero replay
-diverged. Back up the entire run folder before editing a long take. See
-[known limitations and recovery](docs/LIMITATIONS.md) and the
-[简体中文说明](README.zh-CN.md).
+**Preview.** The dedicated replay build completed the 86,355-frame NoSSU take
+from frame zero in one process with logged RNG corrections. The bundled
+launcher still needs a full live replay test. Native Direct3D 8 is supported,
+and d3d8to9 is optional for D3D9 compatibility or OBS Game Capture testing.
+
+[English setup and controls](SHARING.md) · [简体中文说明](README.zh-CN.md) ·
+[Known issues and recovery](docs/RELEASE-KNOWN-ISSUES.md)
 
 ## Status
 
@@ -17,7 +20,7 @@ diverged. Back up the entire run folder before editing a long take. See
 | Checkpoint save/load, retakes, timeline playback | Working |
 | Movie format, offline inspector/comparer, batched verification | Working |
 | Savestate damage repairs (transmission, streaming, entities, model arrays, collision, path tables) | Partial coverage |
-| Long-run verification | 86,326 frames recorded. First RNG mismatch at 70,116 |
+| Long-run verification | 86,355-frame take completed in the dedicated assisted replay build |
 | Checkpoint cleanliness | Graphics corruption, stalls and crashes can recur after loads |
 | Ped pool / ped instance state | Not covered |
 | HUD message state (e.g. mission banner) | Cosmetic, not part of the gameplay digest |
