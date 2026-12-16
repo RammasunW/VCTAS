@@ -26,6 +26,8 @@ Window placement keeps the selected game resolution. If the saved point is outsi
 
 With the savestate provider's windowed mode, a window that is too tall for the desktop stays borderless at its current resolution.
 
+Press **End** while Vice City is focused to lock or release the mouse during play, recording, or frame stepping. This overrides the automatic confinement settings until the next launch. Switching focus temporarily releases the cursor. **Lock mouse during frame stepping** sets the default for frozen play.
+
 ## Record, retake, and review
 
 1. Click **New recording**. Enter gameplay and press **Insert** to freeze. **NoSSU opening** starts a New Game and freezes at the first playable input automatically.
@@ -57,3 +59,7 @@ If there is no **Unblock** option or the script is still blocked, open **Windows
 When you choose to share a recording and its snapshot, make a folder with `movie.vctas` or `branch.vctas`, `manifest.json`, `movie-configuration.json`, `checkpoint.v1`, and `savestates\slot01.sast`. Keep original filenames. Include `retail-clips` if the run folder contains it. Include the matching `.vctas.checkpoints.v1` file to share timeline markers and the matching `.vctas.snapshots.v1` file plus the `checkpoint-snapshots` folder to share the saved snapshots. The matching `.name.txt` and `.notes.txt` files are optional. Recipients can add the folder with **Add run folder**. They need matching game and provider files and the same video and user settings for strict verification.
 
 The tools archive contains the launcher and its `.config`, the x86 probe/controller, the movie inspector and comparator, and the PowerShell scripts they use. Recipients supply the game and savestate provider separately. Strict movie verification checks the installed patch files and their hashes.
+
+## Replay problems and AI troubleshooting
+
+Read [Known issues and recovery](docs/RELEASE-KNOWN-ISSUES.md) before troubleshooting a mismatch or savestate failure. [The bilingual AI prompt](docs/AI-TROUBLESHOOTING.md) describes the framework and which logs to collect. Open it, fill in the placeholders, and paste it into an assistant with the relevant logs and release version. When sharing an assisted take, include the matching .recovery.tsv if present. The finished NoSSU recording is distributed separately.

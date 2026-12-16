@@ -19,8 +19,7 @@ constexpr LONG desktopMargin = 12;
 constexpr int inputHeight = 100;
 constexpr int checkpointSlotHeight = 44;
 constexpr LONG telemetryHeight = 660;
-constexpr std::uint32_t jpMissionScriptBase = 225512;
-static_assert(0x3781Eu - jpMissionScriptBase == 1846);
+static_assert(jp::DisplayScriptOffset(0x3781Eu) == 1846);
 constexpr COLORREF background = RGB(17, 23, 31), surface = RGB(28, 38, 50), border = RGB(61, 79, 99),
                    text = RGB(239, 246, 252), muted = RGB(169, 188, 205), accent = RGB(114, 232, 207),
                    highlight = RGB(255, 205, 127);
@@ -49,7 +48,8 @@ const wchar_t* PhaseText(HudPhase phase) {
 
 int PanelHeight(const ControlHudState& state, bool compact) {
     const int controls = compact ? compactHeight :
-        (state.queuedMouse ? mouseGuideHeight : guideHeight) + (state.continuousHotkey ? 21 : 0);
+        (state.queuedMouse ? mouseGuideHeight : guideHeight) + (state.continuousHotkey ? 21 : 0) +
+        (state.cursorLockHotkey ? 21 : 0);
     return controls + checkpointSlotHeight + (state.lastInput ? inputHeight : 0);
 }
 
@@ -298,13 +298,27 @@ void DrawMemory(HDC dc, const jp::MemoryTelemetry& memory, int top) {
         return;
     }
     int y = top;
+    constexpr int rowHeight = 20;
     const auto row = [&](const wchar_t* caption, const std::wstring& value, COLORREF color = text) {
-        Fill(dc, {14, y, 298, y + 21}, (y - top) / 21 % 2 ? background : surface);
-        Label(dc, {22, y, 101, y + 21}, caption, muted);
-        Label(dc, {104, y, 291, y + 21}, value.c_str(), color);
-        y += 21;
+        Fill(dc, {14, y, 298, y + rowHeight}, (y - top) / rowHeight % 2 ? background : surface);
+        Label(dc, {22, y, 101, y + rowHeight}, caption, muted);
+        Label(dc, {104, y, 291, y + rowHeight}, value.c_str(), color);
+        y += rowHeight;
     };
     row(ui::Text(L"On mission", L"任务标志"), memory.missionFlagValid ? std::to_wstring(memory.missionFlag) : L"—");
+    const auto& marker = memory.marker;
+    std::wstring markerText = L"—";
+    if (marker.script[0]) {
+        markerText = DisplayName(marker.script.data()) + L" · ";
+        if (marker.frames == 1 && !marker.estimate)
+            markerText += ui::Text(L"Next frame", L"下一帧");
+        else if (marker.frames)
+            markerText += L"~" + std::to_wstring(marker.frames) +
+                (marker.frames == 1 ? ui::Text(L" frame", L" 帧") : ui::Text(L" frames", L" 帧"));
+        else
+            markerText += ui::Text(L"Waiting on script clock", L"等待脚本计时");
+    }
+    row(ui::Text(L"Marker check", L"任务点检查"), markerText, marker.frames == 1 ? accent : text);
     const auto& phone = memory.phone;
     const wchar_t* status = L"—";
     switch (phone.state) {
@@ -358,8 +372,8 @@ void DrawMemory(HDC dc, const jp::MemoryTelemetry& memory, int top) {
     for (unsigned i = 0; i < memory.scriptCount; ++i) {
         const auto& script = memory.scripts[i];
         row(ui::Text(L"Script", L"任务脚本"), DisplayName(script.name.data()), accent);
-        const bool missionOffset = script.instruction >= jpMissionScriptBase;
-        const auto offset = missionOffset ? script.instruction - jpMissionScriptBase : script.instruction;
+        const bool missionOffset = script.instruction >= jp::missionScriptBase;
+        const auto offset = jp::DisplayScriptOffset(script.instruction);
         wchar_t value[64];
         if (script.waitMs)
             swprintf_s(value, ui::Text(L"%u · %04X · ~%uf", L"%u · %04X · 约 %u 帧"), offset,
@@ -467,6 +481,8 @@ void DrawPanel(HDC dc, const ControlHudState& state, bool compact) {
         shortcut(L"F8 \u2192 F9", ui::Text(L"Load checkpoint", L"读取检查点"));
         if (state.mouseToggle)
             shortcut(L"Ctrl + Insert", ui::Text(L"Switch mouse mode", L"切换鼠标模式"));
+        if (state.cursorLockHotkey)
+            shortcut(L"End", ui::Text(L"Lock / release mouse", L"锁定 / 释放鼠标"));
         shortcut(L"F10", ui::Text(L"Export movie", L"导出录像"));
         if (state.queuedMouse) {
             Label(dc, {14, row + 4, 298, row + 25}, ui::Text(L"Num 4 / 6  X     Num 8 / 2  Y", L"小键盘 4 / 6 调整 X，8 / 2 调整 Y"), highlight);
@@ -506,8 +522,15 @@ void DrawTelemetryPanel(HDC dc, const TelemetryHudState& state) {
         SetViewportOrgEx(dc, priorOrigin.x, priorOrigin.y, nullptr);
     }
     DrawMemory(dc, state.memory, 196);
-    if (!state.scriptCommands.empty()) {
-        int y = 470;
+    constexpr int commandsTop = 478;
+    Label(dc, {22, commandsTop, 291, commandsTop + 18}, ui::Text(L"Processed script commands", L"已执行的脚本指令"), text);
+    if (state.scriptCommands.empty()) {
+        const auto* message = state.scriptCommandsEnabled ?
+            ui::Text(L"Freeze and advance a frame to inspect", L"冻结后推进一帧即可查看") :
+            ui::Text(L"Enable Show script commands in launcher", L"请在启动器中启用“显示脚本指令”");
+        Label(dc, {22, commandsTop + 18, 291, commandsTop + 36}, message, muted);
+    } else {
+        int y = commandsTop + 18;
         std::size_t start = 0;
         while (y + 18 <= telemetryHeight && start <= state.scriptCommands.size()) {
             const auto end = state.scriptCommands.find(L'\n', start);
@@ -675,9 +698,10 @@ namespace {
 constexpr wchar_t timelineClass[] = L"VcTasTimeline";
 constexpr RECT track{20, 34, timelineWidth - 20, 69};
 constexpr RECT back{14, 189, 52, 216}, forward{58, 189, 96, 216},
-               seekButton{102, 189, 182, 216}, checkpointButton{188, 189, 326, 216},
+               seekButton{102, 189, 165, 216}, markButton{171, 189, 243, 216}, checkpointButton{249, 189, 326, 216},
                recordButton{332, 189, 466, 216}, takeButton{14, 221, 118, 248},
-               reviewButton{124, 221, 326, 248}, exportButton{332, 221, 466, 248};
+               reviewButton{124, 221, 252, 248}, undoButton{258, 221, 366, 248},
+               exportButton{372, 221, 466, 248};
 constexpr UINT timelineShortcuts[]{VK_LEFT, VK_RIGHT, VK_RETURN};
 constexpr std::size_t checkpointsPerPage = 8;
 constexpr RECT previousCheckpoints{382, 68, 466, 89}, nextCheckpoints{382, 91, 466, 112};
@@ -782,8 +806,9 @@ void DrawTimeline(HDC dc, const TimelineWindowState& state, const std::wstring& 
     button(back, L"\u22121", selectable && state.selected > 0);
     button(forward, L"+1", selectable && state.selected < state.length);
     button(seekButton, ui::Text(L"Seek", L"跳转"), selectable && state.seekingEnabled);
+    button(markButton, ui::Text(L"Mark frame", L"标记帧"), selectable && state.seekingEnabled && state.selected > 0);
     button(checkpointButton, state.canSetStart ? ui::Text(L"Set start", L"设置起点") :
-        ui::Text(L"Add checkpoint", L"添加检查点"), state.canSetStart || (state.canAddCheckpoint && state.selected > 0));
+        ui::Text(L"Save state", L"保存状态"), state.canSetStart || (state.canAddCheckpoint && state.selected > 0));
     button(recordButton, state.recording ? ui::Text(L"Stop recording", L"停止录制") :
         ui::Text(L"Record from here", L"从此处录制"), state.recording || state.canRecord);
     button(takeButton, alternate ? ui::Text(L"Alternate ▾", L"分支 ▾") :
@@ -791,6 +816,7 @@ void DrawTimeline(HDC dc, const TimelineWindowState& state, const std::wstring& 
     button(reviewButton, state.reviewing ? ui::Text(L"Stop review", L"停止回放") :
         ui::Text(L"Play from here", L"从此处回放"),
         state.reviewing || (state.canReview && state.selected >= 0 && state.selected < state.length));
+    button(undoButton, ui::Text(L"Undo (Ctrl+Z)", L"撤销 (Ctrl+Z)"), state.canUndo);
     button(exportButton, ui::Text(L"Export take", L"导出版本"), state.canExport);
 
     std::wstring status = notice;
@@ -878,7 +904,11 @@ LONG TimelineWindow::SelectedFrame(LONG current, LONG length) const {
     return selection_ ? (std::min)(*selection_, length) : current < 0 && length ? length : current;
 }
 
-void TimelineWindow::FollowCurrent() {
+void TimelineWindow::FollowCurrent(std::optional<bool> alternate) {
+    if (alternate) {
+        alternate_ = alternate;
+        checkpointPage_ = 0;
+    }
     selection_.reset();
     Notice({});
 }
@@ -911,10 +941,14 @@ void TimelineWindow::Click(POINT point) {
         InvalidateRect(window_, nullptr, FALSE);
         return;
     }
-    if (PtInRect(&exportButton, point) && state_.canExport) {
+    if (PtInRect(&undoButton, point) && state_.canUndo) {
+        request_ = TimelineRequest{TimelineAction::Undo, 0, {}};
+    } else if (PtInRect(&exportButton, point) && state_.canExport) {
         request_ = TimelineRequest{TimelineAction::Export, 0, {}, alternate};
     } else if (PtInRect(&reviewButton, point) && state_.canReview && selected >= 0 && selected < state_.length) {
         request_ = TimelineRequest{TimelineAction::Review, selected, {}, alternate};
+    } else if (PtInRect(&markButton, point) && state_.seekingEnabled && selected > 0) {
+        request_ = TimelineRequest{TimelineAction::MarkFrame, selected, {}, alternate};
     } else if (PtInRect(&checkpointButton, point) && (state_.canSetStart || (state_.canAddCheckpoint && selected > 0))) {
         request_ = TimelineRequest{TimelineAction::Checkpoint, state_.canSetStart ? 0 : selected, {}, alternate};
     } else if (PtInRect(&recordButton, point) && state_.canRecord) {

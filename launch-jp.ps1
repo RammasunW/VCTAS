@@ -4,11 +4,15 @@ param(
     [string] $SavestateDirectory = 'E:\GTA Vice City Savestates',
     [switch] $SavestateWindowed,
     [switch] $DiskCheckpointLoads,
+    [switch] $ReuseCheckpointGraphics,
     [ValidateSet('Default', 'Framed', 'Borderless')][string] $GameWindowStyle = 'Default',
     [ValidateRange(-32768, 32767)][int] $GameWindowX,
     [ValidateRange(-32768, 32767)][int] $GameWindowY,
     [switch] $Control,
     [switch] $PrepareOnly,
+    [switch] $ShowReplayPanels,
+    [switch] $AssistedReplay,
+    [switch] $FromFrameZero,
     [switch] $ResultJson,
     [switch] $CheckpointRng,
     [switch] $DriveTest,
@@ -63,6 +67,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($DiskCheckpointLoads -and $ReuseCheckpointGraphics) {
+    throw 'Choose disk recreation or reuse of same-session graphics.'
+}
 if ($ResultJson) { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }
 $experimentalPatches = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'build\experimental-optional-patches.v1') -PathType Leaf
 $crossPluginReplay = Test-Path -LiteralPath (Join-Path $PSScriptRoot 'build\experimental-cross-plugin-replay.v1') -PathType Leaf
@@ -293,7 +300,11 @@ if ($TraceStreamingIO -and (!$replayMovie -or ($PreviewFrame -and $TraceStreamin
 if ($AllowUserSettingsChange -and !$replayMovie) {
     throw 'Use -AllowUserSettingsChange with -Movie or -Draft.'
 }
-if ($AllowPluginChanges -and (!$crossPluginReplay -or !$Movie -or $Retake -or $PreviewFrame)) {
+$backgroundStage = $PrepareOnly -and $FromFrameZero -and $Retake -and $BatchFrames -and $PreviewFrame
+if ($AssistedReplay -and (!$backgroundStage -or !$Movie -or $Draft)) {
+    throw 'Assisted replay requires background verification from frame zero.'
+}
+if ($AllowPluginChanges -and (!$crossPluginReplay -or !$Movie -or (($Retake -or $PreviewFrame) -and !$backgroundStage))) {
     throw 'Use -AllowPluginChanges for playback of a saved movie in the cross-plugin experiment.'
 }
 if ($PreciseMouse -and (!$RecordMovie -or $DriveTest)) {
@@ -440,6 +451,15 @@ foreach ($name in $launcherName, 'savestate.dll') {
 }
 
 $launcherConfig = Get-Content -LiteralPath (Join-Path $SavestateDirectory 'savestate.ini') -Raw
+if ($AssistedReplay -and (Get-FileHash -LiteralPath (Join-Path $sourceRun $Movie)).Hash -eq
+    '945366ED3B9304928FC353FDA6950E9E37FBB265AAC0C390B5B68222EC007F11') {
+    $legacyProvider = Join-Path $sourceRun 'savestate.dll'
+    if (!(Test-Path -LiteralPath $legacyProvider) -or
+        (Get-FileHash -LiteralPath $legacyProvider).Hash -ne 'D5A693790F8ED316778B24F945522C584D66519B1D31B6D550E4351738EA52EE') {
+        throw 'This recovery profile requires the matching savestate.dll from the original run.'
+    }
+    Copy-Item -LiteralPath $legacyProvider -Destination $runDirectory -Force
+}
 foreach ($setting in 'Game', 'Folder', 'Windowed') {
     if ([regex]::Matches($launcherConfig, "(?m)^$setting=[^\r\n]*").Count -ne 1) {
         throw "Expected exactly one $setting setting in savestate.ini."
@@ -721,7 +741,8 @@ if ($sourceRun) {
                 }
             }
             $snapshotIndex = $sourceMovie + '.snapshots.v1'
-            if ((Test-Path -LiteralPath $snapshotIndex -PathType Leaf) -and
+            if ($FromFrameZero) { $manifest.FromFrameZero = $true }
+            if (!$FromFrameZero -and (Test-Path -LiteralPath $snapshotIndex -PathType Leaf) -and
                 (Get-Item -LiteralPath $snapshotIndex).Length -le 7400096) {
                 $points = @(Get-Content -LiteralPath $snapshotIndex)
                 if ($points.Count -gt 1 -and $points[0] -ieq "VCTASJP-SNAPSHOTS1 $($manifest.MovieSHA256)") {
@@ -863,7 +884,7 @@ if ($PreviewWithoutFade) {
     $manifest.PreviewWithoutFade = $true
     Set-Content -LiteralPath (Join-Path $runDirectory 'preview-without-fade.v1') -Value 'VCTASJP-PREVIEW-FADE1' -Encoding Ascii
 }
-if ($DiskCheckpointLoads) {
+if ($DiskCheckpointLoads -or $ReuseCheckpointGraphics) {
     # Keep the provider fingerprint tied to the original configuration. The
     # disk loader checks the arena base and used size, not the old reservation.
     $arenaSetting = [regex]::new('(?im)^[ \t]*ArenaMB[ \t]*=[ \t]*(\d+)[ \t]*(?:[;#][^\r\n]*)?(?=\r?$)')
@@ -911,22 +932,43 @@ if ($DiskCheckpointLoads) {
     }
     $labSection = [regex]::new('(?im)^[ \t]*\[Lab\][^\r\n]*(?:\r?\n|$)(?:(?![ \t]*\[)[^\r\n]*(?:\r?\n|$))*')
     $setting = [regex]::new('(?im)^[ \t]*ForceRecreate[ \t]*=[^\r\n]*')
+    $recreateSetting = if ($ReuseCheckpointGraphics) { 'ForceRecreate=0' } else { 'ForceRecreate=1' }
     if ($labSection.IsMatch($launcherConfig)) {
         $launcherConfig = $labSection.Replace($launcherConfig, {
             param($match)
             if ($setting.IsMatch($match.Value)) {
-                return $setting.Replace($match.Value, 'ForceRecreate=1')
+                return $setting.Replace($match.Value, $recreateSetting)
             }
             return $match.Value.TrimEnd([char[]]"`r`n") +
-                "`r`nForceRecreate=1`r`n"
+                "`r`n$recreateSetting`r`n"
         }, 1)
     } else {
-        $launcherConfig = $launcherConfig.TrimEnd([char[]]"`r`n") + "`r`n`r`n[Lab]`r`nForceRecreate=1"
+        $launcherConfig = $launcherConfig.TrimEnd([char[]]"`r`n") + "`r`n`r`n[Lab]`r`n$recreateSetting"
     }
     Set-Content -LiteralPath $stagedProviderIni -Value $launcherConfig -Encoding Ascii
-    $manifest.DiskCheckpointLoads = $true
+    $manifest.DiskCheckpointLoads = !$ReuseCheckpointGraphics
+    $manifest.ReuseCheckpointGraphics = $ReuseCheckpointGraphics.IsPresent
     $manifest.StagedSavestateIniSHA256 = (Get-FileHash -LiteralPath $stagedProviderIni).Hash
     Set-Content -LiteralPath (Join-Path $runDirectory 'disk-checkpoint-loads.v1') -Value 'VCTASJP-DISK1' -Encoding Ascii
+}
+if ($AssistedReplay) {
+    Set-Content -LiteralPath (Join-Path $runDirectory 'assisted-replay.v1') -Value '1' -Encoding Ascii
+    $profilePath = [IO.Path]::ChangeExtension($sourceMovie, '.recovery.tsv')
+    if ($manifest.MovieSHA256 -eq '945366ED3B9304928FC353FDA6950E9E37FBB265AAC0C390B5B68222EC007F11' -and
+        (Test-Path -LiteralPath $profilePath -PathType Leaf)) {
+        if ((Get-Item -LiteralPath $profilePath).Length -gt 256KB) { throw 'Recovery profile is too large.' }
+        $profile = @(Get-Content -LiteralPath $profilePath)
+        if ($profile.Count -ne 1806 -or $profile[0] -ne "VCTAS-RECOVERY1 $($manifest.MovieSHA256)") {
+            throw 'Recovery profile does not match the recording.'
+        }
+        Set-Content -LiteralPath (Join-Path $runDirectory 'world.txt') -Value $profile[1..1805] -Encoding Ascii
+        Set-Content -LiteralPath (Join-Path $runDirectory 'continuous-86355.v1') -Value '1' -Encoding Ascii
+        Set-Content -LiteralPath (Join-Path $runDirectory 'presentation-menu.v1') -Value '1' -Encoding Ascii
+        Set-Content -LiteralPath (Join-Path $runDirectory 'rng-trace-frame.v1') -Value '70116' -Encoding Ascii
+    }
+}
+if ($ShowReplayPanels -and $replayMovie) {
+    Set-Content -LiteralPath (Join-Path $runDirectory 'replay-panels.v1') -Value '1' -Encoding Ascii
 }
 $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runDirectory 'manifest.json') -Encoding UTF8
 

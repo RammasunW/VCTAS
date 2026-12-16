@@ -39,7 +39,7 @@ struct ControlHudState {
     bool queuedMouse, mouseToggle, rewind;
     std::optional<HudFrameInput> lastInput;
     std::optional<LONG> seekFrame;
-    bool continuousHotkey;
+    bool continuousHotkey, cursorLockHotkey;
     HudCheckpointSlot checkpointSlot;
     bool operator==(const ControlHudState&) const = default;
 };
@@ -54,6 +54,7 @@ struct TelemetryHudState {
     jp::CutsceneSkip cutsceneSkip;
     jp::MemoryTelemetry memory;
     std::wstring scriptCommands;
+    bool scriptCommandsEnabled;
     bool operator==(const TelemetryHudState&) const = default;
 };
 
@@ -114,11 +115,11 @@ struct TimelineWindowState {
     std::optional<LONG> seek;
     std::optional<HudFrameInput> input;
     bool seekingEnabled, loadArmed, recording, needsRestore, retaking;
-    bool canSetStart, canAddCheckpoint, canRecord, canReview, reviewing, canExport, hasAlternate;
+    bool canSetStart, canAddCheckpoint, canRecord, canReview, reviewing, canExport, hasAlternate, canUndo;
     bool operator==(const TimelineWindowState&) const = default;
 };
 
-enum class TimelineAction { Seek, Checkpoint, Record, Review, Stop, Export };
+enum class TimelineAction { Seek, MarkFrame, Checkpoint, Record, Review, Stop, Export, Undo };
 
 struct TimelineRequest {
     TimelineAction action;
@@ -139,7 +140,7 @@ public:
     void Update(TimelineWindowState state, const std::optional<RECT>& bounds, bool foreground);
     LONG SelectedFrame(LONG current, LONG length) const;
     bool ViewedAlternate(bool hasAlternate) const { return hasAlternate && alternate_.value_or(true); }
-    void FollowCurrent();
+    void FollowCurrent(std::optional<bool> alternate = std::nullopt);
     void Notice(std::wstring message);
     std::optional<TimelineRequest> TakeRequest();
 
