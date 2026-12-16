@@ -39,7 +39,8 @@ struct RecordedFrame {
     InputStates input;
     KeyboardEvents keyboardEvents;
     std::uint64_t gameplay;
-    DWORD rngSeed;
+    DWORD rngSeed, rngWorldSeed;
+    bool rngWorldValid;
     bool rngValid, audioCaptured;
     RetailClockFrame clock;
     std::vector<AudioReply> audioReplies;
@@ -50,6 +51,7 @@ struct RecordedFrame {
 
     explicit RecordedFrame(const ControlFrame& frame)
         : input(frame.input), keyboardEvents(frame.keyboardEvents), gameplay(frame.gameplay), rngSeed(frame.rngSeed),
+          rngWorldSeed(frame.rngWorldSeed), rngWorldValid(frame.rngWorldValid),
           rngValid(frame.rngValid), audioCaptured(frame.missionAudio.Complete()), clock(CapturedClock(frame.retailTimer)),
           engineAudio(frame.engineAudio.Complete() ? frame.engineAudio : EngineAudioStep{}), worldInput(frame.worldInput),
           retail(frame.retail), budget(frame.budget) {
@@ -98,7 +100,20 @@ constexpr bool HasRecordedClock(std::uint32_t schema) {
     return BaseMovieSchema(schema) == timedMovieSchema || HasMissionAudio(schema);
 }
 
-inline tas::Digest MovieFrameDigest(std::uint64_t gameplay, DWORD rngSeed, bool rngValid, PopulationBudget budget = {}) {
+// Zero-filled reserved bytes represent older frames with no world RNG sample.
+inline bool HasWorldRng(const tas::Digest& digest) {
+    return digest[19] == 1;
+}
+
+inline DWORD WorldRngSeed(const tas::Digest& digest) {
+    DWORD seed = 0;
+    for (unsigned i = 0; i < 4; ++i)
+        seed |= static_cast<DWORD>(digest[15 + i]) << (8 * i);
+    return seed;
+}
+
+inline tas::Digest MovieFrameDigest(std::uint64_t gameplay, DWORD rngSeed, bool rngValid, PopulationBudget budget = {},
+                                   DWORD worldSeed = 0, bool worldValid = false) {
     tas::Digest digest{};
     for (unsigned i = 0; i < 8; ++i)
         digest[i] = static_cast<std::uint8_t>(gameplay >> (8 * i));
@@ -109,6 +124,11 @@ inline tas::Digest MovieFrameDigest(std::uint64_t gameplay, DWORD rngSeed, bool 
     }
     digest[13] = budget.streaming;
     digest[14] = budget.population;
+    if (worldValid) {
+        for (unsigned i = 0; i < 4; ++i)
+            digest[15 + i] = static_cast<BYTE>(worldSeed >> (8 * i));
+        digest[19] = 1;
+    }
     return digest;
 }
 
@@ -200,7 +220,8 @@ inline tas::Frame EncodeMovieFrame(const ControlFrame& frame, const RetailClockF
 inline tas::Frame EncodeMovieFrame(const RecordedFrame& frame, std::uint32_t schema) {
     const auto audio = HasMissionAudio(schema) ? frame.MissionAudio() : MissionAudioStep{};
     const auto budget = HasPopulationBudget(schema) ? frame.budget : PopulationBudget{};
-    return EncodeMovieFrame(frame.input, MovieFrameDigest(frame.gameplay, frame.rngSeed, frame.rngValid, budget),
+    return EncodeMovieFrame(frame.input, MovieFrameDigest(frame.gameplay, frame.rngSeed, frame.rngValid, budget,
+                                                       frame.rngWorldSeed, frame.rngWorldValid),
                             frame.keyboardEvents, HasRecordedClock(schema) ? &frame.clock : nullptr,
                             HasMissionAudio(schema) ? &audio : nullptr,
                             HasEngineAudio(schema) ? &frame.engineAudio : nullptr,

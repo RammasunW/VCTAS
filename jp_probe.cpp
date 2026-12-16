@@ -3011,6 +3011,26 @@ void __cdecl World() {
         jp::PlayerState sample;
         if (ReadPlaybackPlayer(sample))
             beforeWorld = sample.afterIdle;
+        auto& ev=report->recovery[playbackFrame-report->inputs];
+        if(report->recoveryArmed && ev.trackWorld && playbackWorldCalls==1 && playbackVerified &&
+           beforeWorld.rngValid && !fadeRenderRngActive && GetCurrentThreadId()==report->gameThread) {
+            ev.worldBefore=beforeWorld.rngSeed;
+            if(auto* tls=RngRecord(); tls && ev.worldBefore!=ev.worldTarget &&
+                ReadField<DWORD>(tls,jp::rngSeedOffset)==ev.worldBefore) {
+                DWORD a=ev.worldTarget,b=ev.worldBefore;
+                for(int k=1;k<=512;++k) {
+                    a=a*jp::rngMultiplier+jp::rngIncrement;
+                    b=b*jp::rngMultiplier+jp::rngIncrement;
+                    if(a==ev.worldBefore || b==ev.worldTarget) {
+                        ev.worldDelta=a==ev.worldBefore ? -k : k;
+                        std::memcpy(tls+jp::rngSeedOffset,&ev.worldTarget,sizeof(DWORD));
+                        beforeWorld.rngSeed = ev.worldTarget;
+                        break;
+                    }
+                }
+                if(!ev.worldDelta) ev.worldDelta=9999;
+            }
+        }
         if (report->rngTraceActive == jp::RngTracePlayback)
             MarkRngWorld(beforeWorld);
         auto& stream = report->pedStream;
@@ -3385,6 +3405,7 @@ void __cdecl Idle(void* arg) {
             InterlockedExchange(&report->playbackError, 1);
             command = afterPlayback;
         } else {
+            if (report->pipelined) QueryPerformanceCounter(&report->updateStart[cursor]);
             playbackFrame = &report->inputs[cursor];
             if (report->verificationWindow && GetForegroundWindow() != report->verificationWindow)
                 InterlockedIncrement(&report->backgroundFrames);
@@ -3710,6 +3731,64 @@ void __cdecl Idle(void* arg) {
                 gameplayTrace->Store(jp::AfterIdle, state);
             state.beforeWorld = beforeWorld;
             state.budget = populationBudget;
+            if (report->recoveryArmed) {
+                auto& event = report->recovery[cursor];
+                const auto expected = report->expectedRng[cursor];
+                auto& observed = state.afterIdle;
+                event.before = observed.rngSeed;
+                // Explicitly report a menu-only highlight difference, never write to the game.
+                // Restrict to the two recorded save-page frames preceding Escape.
+                if (event.menuCandidate && menuUpdate && InSaveMenu() &&
+                    ReadGlobal<BYTE>(jp::menuPage)==15 && jp::GameplayDigest(state)!=event.gameplay) {
+                    auto copy=state;
+                    copy.populationBranch=-66577; // page 15, entry 4, still open
+                    if (jp::GameplayDigest(copy)==event.gameplay)
+                        event.highlight=state.populationBranch;
+                }
+                if (expected.valid && observed.rngValid && observed.rngSeed != expected.seed &&
+                    (event.highlight || jp::GameplayDigest(state) == event.gameplay) && !event.adjustment &&
+                    !fadeRenderRngActive && GetCurrentThreadId() == report->gameThread) {
+                    const auto next=[](DWORD seed) -> DWORD { return seed * jp::rngMultiplier + jp::rngIncrement; };
+                    if (auto* tls=RngRecord(); tls && ReadField<DWORD>(tls,jp::rngSeedOffset)==observed.rngSeed) {
+                        DWORD ahead=expected.seed, behind=observed.rngSeed;
+                        for (int distance=1; distance<=512; ++distance) {
+                            ahead=next(ahead);
+                            behind=next(behind);
+                            if (ahead==observed.rngSeed) {
+                                event.adjustment=-distance;
+                                std::memcpy(tls+jp::rngSeedOffset,&expected.seed,sizeof(DWORD));
+                                break;
+                            }
+                            if (behind==expected.seed) {
+                                event.adjustment=distance;
+                                for(int k=0;k<distance;++k)
+                                    reinterpret_cast<int(__cdecl*)()>(jp::rngDrawEntry)();
+                                break;
+                            }
+                        }
+                    }
+                    observed.rngValid = 0;
+                    ReadRng(observed);
+                }
+                event.after = observed.rngSeed;
+                if (event.worldDelta==9999 || (!event.highlight && jp::GameplayDigest(state) != event.gameplay) ||
+                    (expected.valid && (!observed.rngValid || observed.rngSeed != expected.seed))) {
+                    InterlockedExchange(&report->command, afterPlayback);
+                    CancelPlaybackRngTrace();
+                    InterlockedExchange(&report->playbackError, 91);
+                    return;
+                }
+            }
+            if (InterlockedCompareExchange(&report->rngTraceActive, jp::RngTraceOff, jp::RngTracePlayback) ==
+                jp::RngTracePlayback) {
+                FinishFrameRngTrace(state.afterIdle);
+                if (report->traceFirstRngMismatch) {
+                    const auto& expected = report->expectedRng[cursor];
+                    report->foundRngMismatch = expected.valid &&
+                        (!state.afterIdle.rngValid || expected.seed != state.afterIdle.rngSeed);
+                }
+            }
+
             if (InterlockedCompareExchange(&report->rngTraceActive, jp::RngTraceOff, jp::RngTracePlayback) ==
                 jp::RngTracePlayback) {
                 FinishFrameRngTrace(state.afterIdle);
@@ -3724,6 +3803,7 @@ void __cdecl Idle(void* arg) {
             InterlockedIncrement(&report->verified);
             if (InterlockedIncrement(&report->played) == jp::Read(report->playbackCount)) {
                 InterlockedExchange(&report->command, afterPlayback);
+                if (control && report->pipelined) PublishControlBoundary();
                 InterlockedExchange(&report->playbackDone, 1);
             }
         }

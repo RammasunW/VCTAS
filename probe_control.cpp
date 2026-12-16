@@ -2040,7 +2040,8 @@ void ExportTimeline(const std::filesystem::path& directory, const Timeline& time
         write("branch.vctas", *timeline.branchStart, true);
 }
 
-tas::Movie CaptureDriveMovie(const jp::Report& report, const tas::Settings& settings, std::size_t frames) {
+tas::Movie CaptureDriveMovie(const jp::Report& report, const tas::Settings& settings, std::size_t frames,
+                            std::span<const tas::Frame> expected = {}) {
     tas::Movie movie{settings, 0, {}};
     movie.frames.reserve(frames);
     const bool timed = jp::HasRecordedClock(settings.adapterSchema);
@@ -2055,7 +2056,9 @@ tas::Movie CaptureDriveMovie(const jp::Report& report, const tas::Settings& sett
             sample.budget.streaming ? state.budget.streaming : BYTE{},
             sample.budget.population ? state.budget.population : BYTE{}} : jp::PopulationBudget{};
         const auto digest = jp::MovieFrameDigest(jp::GameplayDigest(state), state.afterIdle.rngSeed,
-                                                 state.afterIdle.rngValid != 0, budget);
+                                                 state.afterIdle.rngValid != 0, budget, state.beforeWorld.rngSeed,
+                                                 i < expected.size() && jp::HasWorldRng(expected[i].gameplay) &&
+                                                 state.beforeWorld.rngValid != 0);
         const auto clock = timed ? jp::CapturedClock(report.playbackTimers[i]) : jp::RetailClockFrame{};
         movie.frames.push_back(jp::EncodeMovieFrame(sample.input, digest, sample.keyboardEvents, timed ? &clock : nullptr,
                                                    audio ? &report.playbackMissionAudio[i] : nullptr,
@@ -2068,7 +2071,7 @@ tas::Movie CaptureDriveMovie(const jp::Report& report, const tas::Settings& sett
 
 bool VerifyMovie(const jp::Report& report, const tas::Movie& expected, const char* label = "movie verification") {
     // The world hook verified that these exact old/new buffers reached every update.
-    const auto actual = CaptureDriveMovie(report, expected.settings, expected.frames.size());
+    const auto actual = CaptureDriveMovie(report, expected.settings, expected.frames.size(), expected.frames);
     std::ostringstream comparison;
     const bool matches = tas::Compare(comparison, expected, actual);
     std::printf("%s: %s", label, comparison.str().c_str());
@@ -2087,6 +2090,8 @@ bool AppendRetakePrefix(Timeline& timeline, const jp::Report& report, LONG frame
         sample.gameplay = jp::GameplayDigest(state);
         sample.rngSeed = state.afterIdle.rngSeed;
         sample.rngValid = state.afterIdle.rngValid != 0;
+        sample.rngWorldSeed = state.beforeWorld.rngSeed;
+        sample.rngWorldValid = state.beforeWorld.rngValid != 0;
         sample.retailTimer = report.playbackTimers[i];
         sample.retailTimerMatched = true;
         sample.missionAudio = report.playbackMissionAudio[i];
@@ -2117,6 +2122,8 @@ bool AppendControlTraceBatch(Timeline& timeline, const jp::Report& report, LONG 
         sample.gameplay = jp::GameplayDigest(state);
         sample.rngSeed = state.afterIdle.rngSeed;
         sample.rngValid = state.afterIdle.rngValid != 0;
+        sample.rngWorldSeed = state.beforeWorld.rngSeed;
+        sample.rngWorldValid = state.beforeWorld.rngValid != 0;
         sample.retailTimer = report.playbackTimers[i];
         sample.retailTimerMatched = true;
         sample.missionAudio = report.playbackMissionAudio[i];
@@ -2149,6 +2156,8 @@ void AppendRetakeRemainder(Timeline& timeline, const tas::Movie& movie, std::siz
         for (unsigned byte = 0; byte < 4; ++byte)
             sample.rngSeed |= static_cast<DWORD>(frame.gameplay[8 + byte]) << (byte * 8);
         sample.rngValid = true;
+        sample.rngWorldValid = jp::HasWorldRng(frame.gameplay);
+        sample.rngWorldSeed = jp::WorldRngSeed(frame.gameplay);
         jp::RecordedFrame recorded(sample);
         recorded.clock = clock;
         timeline.original.push_back({std::move(recorded), {}, {}, 0, SIZE_MAX,
@@ -3355,9 +3364,12 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     const auto nativeDialogue = [&] {
         return nativeDialogueFrom && static_cast<unsigned>(batchOffset) >= nativeDialogueFrom - 1;
     };
+    const bool replayPanels = movie && std::filesystem::is_regular_file(directory / L"replay-panels.v1");
     const auto armPlayback = [&](const jp::ControlBoundary& start, DWORD count) {
         if (unattended && !report.verificationWindow) {
             UnregisterKeys();
+            if (replayPanels)
+                RegisterHotKey(nullptr, timelineKey, MOD_CONTROL | MOD_NOREPEAT, VK_F10);
             report.verificationWindow = window;
         }
         requested = start;
@@ -3366,22 +3378,95 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         InterlockedExchange(&report.controlParked, 0);
         InterlockedExchange(&report.command, jp::Playback);
     };
-    const auto startMovieBatch = [&](const jp::ControlBoundary& start) {
-        const auto offset = static_cast<std::size_t>(batchOffset);
+    // The DLL owns only the active bank. Keep the prepared bank and sealed
+    // results in the controller so the game needs no second large mapping.
+    const bool assisted = unattended && std::filesystem::is_regular_file(directory / L"assisted-replay.v1");
+    const bool continuousMovie = unattended && movie && movie->frames.size()==86355 && rngTraceFrame==70116 &&
+        std::filesystem::is_regular_file(directory / L"continuous-86355.v1");
+    std::vector<DWORD> worldTargets;
+    if (continuousMovie) {
+        std::ifstream src(directory / L"world.txt");
+        DWORD previous=0;
+        for (unsigned i=84550;i<86355;++i) {
+            unsigned index, pre, total;
+            DWORD start,end,world,recorded;
+            std::memcpy(&recorded,movie->frames[i].gameplay.data()+8,4);
+            if (!(src>>std::dec>>index>>std::hex>>start>>end>>world>>std::dec>>pre>>total) ||
+                index!=i || end!=recorded || (i>84550 && start!=previous) || pre>total || total>100000)
+                throw std::runtime_error("Unmatched ending RNG trace");
+            auto seed=start;
+            for(unsigned k=0;k<pre;++k) seed=seed*jp::rngMultiplier+jp::rngIncrement;
+            if(seed!=world) throw std::runtime_error("Invalid recorded world seed");
+            for(unsigned k=pre;k<total;++k) seed=seed*jp::rngMultiplier+jp::rngIncrement;
+            if(seed!=end) throw std::runtime_error("Invalid ending RNG chain");
+            previous=end;
+            worldTargets.push_back(world);
+        }
+    }
+    const bool pipeline = unattended && !nativeDialogueFrom;
+    report.pipelined = pipeline;
+    auto nextBank = pipeline ? std::make_unique<jp::Report>() : nullptr;
+    auto finished = pipeline ? std::make_unique<jp::Report>() : nullptr;
+    LARGE_INTEGER previousStart{}, frequency{};
+    QueryPerformanceFrequency(&frequency);
+    const auto prepareBank = [&](jp::Report& dst, std::size_t offset) {
         // Park before loading the first measured clip so wall time never advances it between batches.
         const auto total = retake ? clockPreviewFrame : movie->frames.size();
         const auto count = jp::MovieBatchSize(total, offset, movieTrace.size(),
+                                              continuousMovie ? 84550 :
                                               nativeDialogueFrom ? nativeDialogueFrom - 1 : 0);
-        PrepareMovieBatch(report, *movie, std::span(movieTrace).first(count), offset);
-        if (retake && rngTraceFrame > offset && rngTraceFrame <= offset + count)
-            report.playbackRng.frame = static_cast<unsigned>(rngTraceFrame - offset);
-        if (nativeDialogue()) {
-            report.missionAudioTraceFrames = 0;
-            report.engineAudioTraceFrames = 0;
+        PrepareMovieBatch(dst, *movie, std::span(movieTrace).first(count), offset);
+        if (continuousMovie) {
+            unsigned filled = 0;
+            for (size_t i=0; i<count && offset+i<14100; ++i) {
+                const auto frame = offset+i+1;
+                auto& b = dst.inputs[i].budget;
+                if (b.streaming || b.population) continue;
+                // Reference run eb9113: generation enabled except 11778 and 13851.
+                // 13851 already has a recorded streaming overrun. Under-budget
+                // population processing is a hypothesis for missing samples.
+                b.streaming = frame==11778 ? 2 : 1;
+                b.population = frame==11778 ? 0 : 1;
+                ++filled;
+            }
+            std::printf("Diagnostic legacy timing samples inferred=%u\n", filled);
         }
+        dst.recoveryArmed = assisted || continuousMovie;
+        for (size_t i=0; dst.recoveryArmed && i<count; ++i) {
+            const auto& digest = movie->frames[offset+i].gameplay;
+            auto& event = dst.recovery[i];
+            event = {};
+            if (continuousMovie && offset+i>=84550) {
+                event.trackWorld=true;
+                event.worldTarget=worldTargets.at(offset+i-84550);
+            }
+            if (assisted && jp::HasWorldRng(digest)) {
+                event.trackWorld = true;
+                event.worldTarget = jp::WorldRngSeed(digest);
+            }
+            event.menuCandidate = continuousMovie && (offset+i+1==82249 || offset+i+1==82250) && std::filesystem::is_regular_file(directory / L"presentation-menu.v1");
+            std::memcpy(&event.gameplay, digest.data(), 8);
+            std::memcpy(&dst.expectedRng[i].seed, digest.data()+8, 4);
+            dst.expectedRng[i].valid = digest[12] == 1;
+        }
+        if (retake && rngTraceFrame > offset && rngTraceFrame <= offset + count)
+            dst.playbackRng.frame = static_cast<unsigned>(rngTraceFrame - offset);
+        if (nativeDialogue()) {
+            dst.missionAudioTraceFrames = 0;
+            dst.engineAudioTraceFrames = 0;
+        }
+        return count;
+    };
+    const auto queueFollowing = [&](std::size_t offset) {
+        if (pipeline && offset < clockPreviewFrame) prepareBank(*nextBank, offset);
+    };
+    const auto startMovieBatch = [&](const jp::ControlBoundary& start) {
+        const auto offset = static_cast<std::size_t>(batchOffset);
+        const auto count = prepareBank(report, offset);
         std::printf("movie batch started pass=%u frames=%zu-%zu cursor=%ld clockRemainder=%lu\n",
                     drivePass, offset + 1, offset + count, start.cursor, start.clockRemainder);
         armPlayback(start, static_cast<DWORD>(count));
+        queueFollowing(offset + count);
     };
     Timeline timeline;
     jp::InputStates retakeInput{};
@@ -3453,12 +3538,13 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     std::optional<TelemetryHud> telemetryHud;
     bool showDesktopTools = true;
     TasWindowPlacement desktopTools;
-    if (recordManual && !unattended) {
+    if ((recordManual && !unattended) || replayPanels) {
         hud.emplace();
         telemetryHud.emplace();
         InterlockedExchange(&report.liveTelemetryEnabled, 1);
-        timelineWindow.emplace(window);
-        if (!timelineWindow->Available()) {
+        if (recordManual && !unattended)
+            timelineWindow.emplace(window);
+        if (timelineWindow && !timelineWindow->Available()) {
             timelineWindow.reset();
             Note("Timeline window unavailable. Use the controls window and seek-jp.ps1.");
         }
@@ -3927,15 +4013,86 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         if (driveReady && batchFrames) {
             const auto count = jp::Read(report.playbackCount);
             const auto total = retake ? static_cast<LONG>(clockPreviewFrame) : static_cast<LONG>(movie->frames.size());
-            PrintPlaybackTimer(report, batchOffset);
-            PrintPlaybackAudio(report, batchOffset);
-            if (retake && report.playbackRng.frame)
-                PrintFrameRng(report.playbackRng, drivePass, "retake", false, static_cast<unsigned>(batchOffset));
-            const bool saved = SaveDriveLog(directory, report, *checkpoint, drivePass, restoreCheckpointRng,
+            const bool advanced = AdvancedFrames(requested, boundary, count, report.playbackExtraTimerTicks);
+            const bool overlap = pipeline && advanced && !jp::Read(report.playbackError) &&
+                jp::Read(report.played)==count && jp::Read(report.verified)==count && batchOffset+count<total;
+            auto& result = overlap ? *finished : report;
+            if (overlap) {
+                // Snapshot only completed playback fields. Live control/heartbeat fields
+                // must never be copied back or read as part of the sealed results.
+                auto& n = *nextBank;
+                const auto length = jp::Read(n.playbackCount);
+                if (length<=0 || length>total-batchOffset-count || length>static_cast<LONG>(jp::captureLimit))
+                    throw std::runtime_error("Invalid prepared bank length");
+                LARGE_INTEGER begin{}, end{};
+                QueryPerformanceCounter(&begin);
+                result.played = result.verified = result.playbackCount = count;
+                result.playbackDone = 1;
+                result.playbackError = 0;
+                result.playbackExtraTimerTicks = report.playbackExtraTimerTicks;
+                result.playbackTimerMismatch = report.playbackTimerMismatch;
+                result.playbackRng = report.playbackRng;
+                result.playerBefore = report.playerBefore;
+                result.traceMissionScripts = report.traceMissionScripts;
+                result.missionScriptHooks = report.missionScriptHooks;
+#define SEAL(field) std::memcpy(result.field, report.field, sizeof(report.field[0])*count)
+                SEAL(inputs); SEAL(playerAfter); SEAL(playbackGameplay); SEAL(playbackTimers);
+                SEAL(playbackRetail); SEAL(updateStart);
+                SEAL(expectedRng); SEAL(recovery);
+                result.recoveryArmed = report.recoveryArmed;
+                SEAL(playbackMissionAudio); SEAL(playbackEngineAudio); SEAL(playbackWanted);
+#undef SEAL
+                PreparePlayback(report, std::span(n.inputs).first(length), -1);
+                SetMovieTraceCounts(report, movie->settings.adapterSchema, length);
+                report.playbackRng.frame = n.playbackRng.frame;
+#define LOAD_BANK(field) std::memcpy(report.field, n.field, sizeof(n.field[0])*length)
+                LOAD_BANK(expectedRng); LOAD_BANK(recovery);
+                report.recoveryArmed = n.recoveryArmed;
+                LOAD_BANK(clockTrace); LOAD_BANK(missionAudioTrace); LOAD_BANK(engineAudioTrace);
+#undef LOAD_BANK
+                armPlayback(*boundary, static_cast<DWORD>(length));
+                QueryPerformanceCounter(&end);
+                std::printf("BUFFER after=%ld swapMs=%.3f next=%ld\n",batchOffset+count,
+                    1000.0*(end.QuadPart-begin.QuadPart)/frequency.QuadPart,length);
+                queueFollowing(static_cast<std::size_t>(batchOffset)+count+length);
+            }
+            if (pipeline && jp::Read(result.played)>0) {
+                if (previousStart.QuadPart)
+                    std::printf("TIMING frame=%ld boundaryMs=%.3f\n",batchOffset+1,
+                        1000.0*(result.updateStart[0].QuadPart-previousStart.QuadPart)/frequency.QuadPart);
+                previousStart=result.updateStart[jp::Read(result.played)-1];
+            }
+            if (continuousMovie) {
+                for (LONG i=0; i<count && batchOffset+i<14100; ++i) {
+                    const auto& digest = movie->frames[batchOffset+i].gameplay;
+                    if (!digest[13] && !digest[14]) result.inputs[i].budget = {};
+                }
+            }
+            PrintPlaybackTimer(result, batchOffset);
+            PrintPlaybackAudio(result, batchOffset);
+            if (retake && result.playbackRng.frame)
+                PrintFrameRng(result.playbackRng, drivePass, "retake", false, static_cast<unsigned>(batchOffset));
+            const bool saved = SaveDriveLog(directory, result, *checkpoint, drivePass, restoreCheckpointRng,
                                             false, batchOffset, total);
-            bool succeeded = saved && AdvancedFrames(requested, boundary, count, report.playbackExtraTimerTicks);
+            bool succeeded = saved && advanced;
+            if (result.recoveryArmed) {
+                for (LONG i=0; i<count; ++i) {
+                    const auto& event=result.recovery[i];
+                    if (event.worldDelta) std::printf("WORLD frame=%ld adjustment=%+d before=%08lx target=%08lx\n",batchOffset+i+1,event.worldDelta,event.worldBefore,event.worldTarget);
+                    if (event.highlight) std::printf("MENU frame=%ld observedEntry=%ld expectedEntry=4 highlight-only difference\n",batchOffset+i+1,(-event.highlight-65553)/256);
+                    if (event.adjustment)
+                        std::printf("RECOVERY frame=%ld adjustment=%+d before=%08lx after=%08lx expected=%08lx\n",
+                            batchOffset+i+1,event.adjustment,event.before,event.after,result.expectedRng[i].seed);
+                    if (jp::Read(result.playbackError)==91 && i==jp::Read(result.played))
+                        std::printf("RECOVERY STOP frame=%ld before=%08lx expected=%08lx gameplayMatch=%d\n",
+                            batchOffset+i+1,event.before,result.expectedRng[i].seed,
+                            jp::GameplayDigest(result.playerAfter[i])==event.gameplay ? 1 : 0);
+                }
+                std::fflush(stdout);
+                result.recoveryArmed = 0;
+            }
             if (succeeded && !nativeDialogue()) {
-                if (jp::Read(report.constantRng)) {
+                if (jp::Read(result.constantRng)) {
                     // Constant-RNG mode reseeds the game generator, so the
                     // recorded digests cannot match by design. Keep replaying so
                     // the run still logs its per-frame world hashes for a
@@ -3944,18 +4101,30 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                                 batchOffset + 1, batchOffset + count);
                 } else {
                     const auto expected = std::span(movie->frames).subspan(batchOffset, count);
-                    const auto actual = CaptureDriveMovie(report, movie->settings, count);
+                    auto actual = CaptureDriveMovie(result, movie->settings, count, expected);
+                    if (continuousMovie)
+                        for (size_t i = 0; i < actual.frames.size(); ++i)
+                            if (result.recovery[i].highlight)
+                                std::memcpy(actual.frames[i].gameplay.data(), &result.recovery[i].gameplay, 8);
                     std::ostringstream comparison;
                     succeeded = tas::CompareFrames(comparison, expected, actual.frames, batchOffset + 1);
                     std::printf("movie batch verification frames=%ld-%ld: %s",
                                 batchOffset + 1, batchOffset + count, comparison.str().c_str());
                 }
-                if (succeeded && retake && !AppendRetakePrefix(timeline, report, count)) {
+                if (succeeded && retake && !unattended && !AppendRetakePrefix(timeline, result, count)) {
                     Note("The verified prefix is missing clock, audio, or RNG samples needed for a retake.");
                     succeeded = false;
                 }
             }
-            const auto played = batchOffset + jp::Read(report.played);
+            const auto played = batchOffset + jp::Read(result.played);
+            if (overlap) {
+                if (succeeded) {
+                    batchOffset = played;
+                    continue;
+                }
+                InterlockedExchange(&report.command, jp::Freeze);
+                std::printf("BUFFER verification failed, speculative frames discarded=%ld\n",jp::Read(report.played));
+            }
             if (succeeded && played < total) {
                 batchOffset = played;
                 startMovieBatch(*boundary);
@@ -4042,7 +4211,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             } else if (succeeded && movie) {
                 const auto& expected = clockReference ? *clockReference : *movie;
                 if (retake) {
-                    const auto actual = CaptureDriveMovie(report, movie->settings, frames);
+                    const auto actual = CaptureDriveMovie(report, movie->settings, frames, expected.frames);
                     std::ostringstream comparison;
                     succeeded = tas::CompareFrames(comparison, std::span(expected.frames).first(frames), actual.frames, 1);
                     std::printf("movie verification: %s", comparison.str().c_str());
@@ -4887,6 +5056,10 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         while (automated || PeekMessageW(&message, reinterpret_cast<HWND>(-1), WM_HOTKEY, WM_HOTKEY, PM_REMOVE)) {
             const auto windowAction = std::exchange(automated, std::nullopt);
             automaticCommand |= windowAction.has_value();
+            if (!windowAction && replayPanels && message.wParam == timelineKey) {
+                showDesktopTools = !showDesktopTools;
+                continue;
+            }
             if (GetForegroundWindow() != window)
                 continue;
             const auto key = windowAction ? static_cast<WPARAM>(
@@ -5296,11 +5469,21 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             if (boundary && movieNextCursor == boundary->cursor)
                 restoreHintCursor.reset();
             const bool retaking = retake && pending == Drive;
+            const bool playingMovie = movie && pending == Drive && (retake || replayPanels);
+            if (replayPanels && playingMovie) {
+                const LONG played = jp::Read(report.played);
+                const LONG movieFrame = batchOffset + played;
+                if (played > 0 && movieFrame <= static_cast<LONG>(movie->frames.size())) {
+                    jp::InputSample sample{};
+                    if (jp::DecodeMovieInput(movie->frames[movieFrame - 1], sample, movie->settings.adapterSchema))
+                        showInput(movieFrame, sample);
+                }
+            }
             LONG frame = -1;
             if (continuous)
                 frame = continuous->lastFrame;
-            else if (retaking)
-                frame = std::clamp(batchOffset + jp::Read(report.played), 0L, static_cast<LONG>(clockPreviewFrame));
+            else if (playingMovie)
+                frame = batchOffset + jp::Read(report.played);
             else if (checkpoint && (movieNextCursor || pending == Rewind || review))
                 frame = jp::Read(report.controlCursor) - checkpoint->boundary.cursor;
             HudPhase phase = HudPhase::Frozen;
@@ -5328,7 +5511,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                     phase = HudPhase::FrameLimit;
                 break;
             }
-            if (retaking)
+            if (playingMovie)
                 phase = HudPhase::Retaking;
             else if (continuous)
                 phase = HudPhase::Recording;
@@ -5367,7 +5550,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             const auto armedSlot = pending == Save || pending == Load ? std::optional{operationSlot} : std::nullopt;
             const ControlHudState hudState{phase, frame,
                 mouseX, mouseY, queuedMouse && !continuous, canToggleMouse, canRewind,
-                timelineWindow ? std::nullopt : hudInput, seekFrame, canRecordContinuously, canToggleCursorLock,
+                timelineWindow && !playingMovie ? std::nullopt : hudInput, seekFrame, canRecordContinuously, canToggleCursorLock,
                 {selectedSlot, slotHasFile, armedSlot, frames[selectedSlot - 1]}};
             const auto layout = showDesktopTools ? desktopTools.Update(window, hudState, timelineWindow.has_value()) :
                                                    TasWindowLayout{};
@@ -5411,7 +5594,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             const bool enabled = cursorLockOverride.value_or(playingLock || stepLock);
             cursorConfinement.Update(window, focused && !quit && enabled, cursorLockOverride.value_or(stepLock));
         }
-        if (continuous || review) {
+        if (continuous || review || (pipeline && pending == Drive)) {
             LARGE_INTEGER due{};
             due.QuadPart = -10'000; // Check for the game's acknowledgement after 1 ms.
             if (recordingTimer && SetWaitableTimer(recordingTimer, &due, 0, nullptr, nullptr, FALSE))

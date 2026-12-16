@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [string] $GameDirectory = 'E:\GTAVCjpcopy',
     [string] $SavestateDirectory = 'E:\GTA Vice City Savestates',
@@ -10,6 +10,8 @@ param(
     [ValidateRange(-32768, 32767)][int] $GameWindowY,
     [switch] $Control,
     [switch] $PrepareOnly,
+    [switch] $ShowReplayPanels,
+    [switch] $AssistedReplay,
     [switch] $FromFrameZero,
     [switch] $ResultJson,
     [switch] $CheckpointRng,
@@ -298,7 +300,11 @@ if ($TraceStreamingIO -and (!$replayMovie -or ($PreviewFrame -and $TraceStreamin
 if ($AllowUserSettingsChange -and !$replayMovie) {
     throw 'Use -AllowUserSettingsChange with -Movie or -Draft.'
 }
-if ($AllowPluginChanges -and (!$crossPluginReplay -or !$Movie -or $Retake -or $PreviewFrame)) {
+$backgroundStage = $PrepareOnly -and $FromFrameZero -and $Retake -and $BatchFrames -and $PreviewFrame
+if ($AssistedReplay -and (!$backgroundStage -or !$Movie -or $Draft)) {
+    throw 'Assisted replay requires background verification from frame zero.'
+}
+if ($AllowPluginChanges -and (!$crossPluginReplay -or !$Movie -or (($Retake -or $PreviewFrame) -and !$backgroundStage))) {
     throw 'Use -AllowPluginChanges for playback of a saved movie in the cross-plugin experiment.'
 }
 if ($PreciseMouse -and (!$RecordMovie -or $DriveTest)) {
@@ -445,6 +451,15 @@ foreach ($name in $launcherName, 'savestate.dll') {
 }
 
 $launcherConfig = Get-Content -LiteralPath (Join-Path $SavestateDirectory 'savestate.ini') -Raw
+if ($AssistedReplay -and (Get-FileHash -LiteralPath (Join-Path $sourceRun $Movie)).Hash -eq
+    '945366ED3B9304928FC353FDA6950E9E37FBB265AAC0C390B5B68222EC007F11') {
+    $legacyProvider = Join-Path $sourceRun 'savestate.dll'
+    if (!(Test-Path -LiteralPath $legacyProvider) -or
+        (Get-FileHash -LiteralPath $legacyProvider).Hash -ne 'D5A693790F8ED316778B24F945522C584D66519B1D31B6D550E4351738EA52EE') {
+        throw 'This recovery profile requires the matching savestate.dll from the original run.'
+    }
+    Copy-Item -LiteralPath $legacyProvider -Destination $runDirectory -Force
+}
 foreach ($setting in 'Game', 'Folder', 'Windowed') {
     if ([regex]::Matches($launcherConfig, "(?m)^$setting=[^\r\n]*").Count -ne 1) {
         throw "Expected exactly one $setting setting in savestate.ini."
@@ -935,6 +950,25 @@ if ($DiskCheckpointLoads -or $ReuseCheckpointGraphics) {
     $manifest.ReuseCheckpointGraphics = $ReuseCheckpointGraphics.IsPresent
     $manifest.StagedSavestateIniSHA256 = (Get-FileHash -LiteralPath $stagedProviderIni).Hash
     Set-Content -LiteralPath (Join-Path $runDirectory 'disk-checkpoint-loads.v1') -Value 'VCTASJP-DISK1' -Encoding Ascii
+}
+if ($AssistedReplay) {
+    Set-Content -LiteralPath (Join-Path $runDirectory 'assisted-replay.v1') -Value '1' -Encoding Ascii
+    $profilePath = [IO.Path]::ChangeExtension($sourceMovie, '.recovery.tsv')
+    if ($manifest.MovieSHA256 -eq '945366ED3B9304928FC353FDA6950E9E37FBB265AAC0C390B5B68222EC007F11' -and
+        (Test-Path -LiteralPath $profilePath -PathType Leaf)) {
+        if ((Get-Item -LiteralPath $profilePath).Length -gt 256KB) { throw 'Recovery profile is too large.' }
+        $profile = @(Get-Content -LiteralPath $profilePath)
+        if ($profile.Count -ne 1806 -or $profile[0] -ne "VCTAS-RECOVERY1 $($manifest.MovieSHA256)") {
+            throw 'Recovery profile does not match the recording.'
+        }
+        Set-Content -LiteralPath (Join-Path $runDirectory 'world.txt') -Value $profile[1..1805] -Encoding Ascii
+        Set-Content -LiteralPath (Join-Path $runDirectory 'continuous-86355.v1') -Value '1' -Encoding Ascii
+        Set-Content -LiteralPath (Join-Path $runDirectory 'presentation-menu.v1') -Value '1' -Encoding Ascii
+        Set-Content -LiteralPath (Join-Path $runDirectory 'rng-trace-frame.v1') -Value '70116' -Encoding Ascii
+    }
+}
+if ($ShowReplayPanels -and $replayMovie) {
+    Set-Content -LiteralPath (Join-Path $runDirectory 'replay-panels.v1') -Value '1' -Encoding Ascii
 }
 $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runDirectory 'manifest.json') -Encoding UTF8
 

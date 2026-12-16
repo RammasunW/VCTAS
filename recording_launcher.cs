@@ -173,6 +173,8 @@ internal sealed class RecordingLauncher : Form
     private readonly ComboBox mode = new ComboBox();
     private readonly NumericUpDown frame = new NumericUpDown();
     private readonly NumericUpDown batch = new NumericUpDown();
+    private readonly CheckBox assistedReplay = new CheckBox();
+    private readonly CheckBox replayPanels = new CheckBox();
     private readonly CheckBox hideFade = new CheckBox();
     private readonly CheckBox lockStepCursor = new CheckBox();
     private readonly CheckBox diskCheckpointLoads = new CheckBox();
@@ -465,6 +467,8 @@ internal sealed class RecordingLauncher : Form
         AddCheckBox(pane, dialogue, L("Use timed dialogue for new inputs", "续录时按游戏帧计时对白"));
         dialogue.Checked = true;
         AddCheckBox(pane, allowSettings, L("Allow changed game settings", "允许游戏设置不同"));
+        AddCheckBox(pane, assistedReplay, L("Use recording RNG recovery", "使用录像的随机数恢复"));
+        AddCheckBox(pane, replayPanels, L("Show panels during replay", "回放时显示面板"));
         AddCheckBox(pane, hideFade, L("See through fades", "透过淡入淡出显示画面"));
         AddCheckBox(pane, lockStepCursor, L("Lock mouse during frame stepping", "逐帧操作时锁定鼠标"));
         AddCheckBox(pane, diskCheckpointLoads, L("Load checkpoints from disk", "从磁盘读取即时存档"));
@@ -625,6 +629,7 @@ internal sealed class RecordingLauncher : Form
         rename.Enabled = notes.Enabled = folder.Enabled = inspect.Enabled = available;
         allowSettings.Enabled = available;
         allowPlugins.Visible = CrossPluginReplay && action == LaunchMode.Replay;
+        assistedReplay.Enabled = canLaunch && Mode == LaunchMode.Verify;
         allowPlugins.Enabled = canLaunch;
         dialogue.Visible = action == LaunchMode.Retake;
         dialogue.Enabled = available;
@@ -922,6 +927,8 @@ internal sealed class RecordingLauncher : Form
         var args = new List<string> { "-FromRun", selected.Folder, "-Movie", selected.FileName };
         if (action == LaunchMode.Verify)
             args.AddRange(new[] { "-PrepareOnly", "-FromFrameZero", "-Retake", "-MissionAudioClock" });
+        if (action == LaunchMode.Verify && assistedReplay.Checked)
+            args.Add("-AssistedReplay");
         if (action != LaunchMode.Replay)
             args.AddRange(new[] { "-PreviewFrame", ((int)frame.Value).ToString(CultureInfo.InvariantCulture) });
         if (action == LaunchMode.Retake)
@@ -935,7 +942,7 @@ internal sealed class RecordingLauncher : Form
             args.AddRange(new[] { "-BatchFrames", ((int)batch.Value).ToString(CultureInfo.InvariantCulture) });
         if (allowSettings.Checked)
             args.Add("-AllowUserSettingsChange");
-        if (CrossPluginReplay && action == LaunchMode.Replay && allowPlugins.Checked)
+        if (CrossPluginReplay && (action == LaunchMode.Replay || action == LaunchMode.Verify) && allowPlugins.Checked)
             args.Add("-AllowPluginChanges");
         if (traceMission.Checked)
             args.Add("-TraceMission");
@@ -1074,6 +1081,8 @@ internal sealed class RecordingLauncher : Form
                 "-GameWindowY", installs.GameWindowY.ToString(CultureInfo.InvariantCulture) });
         if (hideFade.Checked)
             options.Add("-PreviewWithoutFade");
+        if (replayPanels.Checked)
+            options.Add("-ShowReplayPanels");
         if (lockStepCursor.Checked)
             options.Add("-LockCursorWhileStepping");
         options.Add(diskCheckpointLoads.Checked ? "-DiskCheckpointLoads" : "-ReuseCheckpointGraphics");

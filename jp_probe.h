@@ -1017,6 +1017,11 @@ struct Report {
     PoolDumpEntry poolDump[poolDumpLimit];
     volatile LONG poolDumpCount;
     // Appended last for the same ABI reason as the fields above.
+    volatile LONG recoveryArmed;
+    struct RecoveryFrame { std::uint64_t gameplay; DWORD before,after; int adjustment; bool menuCandidate; LONG highlight; DWORD worldTarget,worldBefore; int worldDelta; bool trackWorld; };
+    RecoveryFrame recovery[captureLimit];
+    bool pipelined;
+    LARGE_INTEGER updateStart[captureLimit];
     volatile LONG traceScriptCommands;
     volatile LONG scriptCommandListsUsed;
     ScriptCommandList scriptCommandList[scriptCommandLists];
