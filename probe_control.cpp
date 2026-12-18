@@ -2915,6 +2915,10 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     const std::unique_ptr<void, decltype(&CloseHandle)> gameProcess(
         gamePid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, gamePid) : nullptr,
         CloseHandle);
+    const std::unique_ptr<void, decltype(&CloseHandle)> memoryProcess(
+        gamePid ? OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, gamePid) : nullptr, CloseHandle);
+    ULONGLONG nextMemorySample = 0;
+    LONG freeMB = 0, totalMB = 0;
     const std::filesystem::path log(providerLog);
     const auto directory = log.parent_path();
     const auto slotPath = CheckpointPath(directory, 1);
@@ -3364,6 +3368,9 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     const auto nativeDialogue = [&] {
         return nativeDialogueFrom && static_cast<unsigned>(batchOffset) >= nativeDialogueFrom - 1;
     };
+    ReplayClock replayClock;
+    // Frame-zero verification uses the retake pipeline but never hands off to editing.
+    const bool timedReplay = movie && (!retake || unattended);
     const bool replayPanels = movie && std::filesystem::is_regular_file(directory / L"replay-panels.v1");
     const auto armPlayback = [&](const jp::ControlBoundary& start, DWORD count) {
         if (unattended && !report.verificationWindow) {
@@ -3465,6 +3472,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         const auto count = prepareBank(report, offset);
         std::printf("movie batch started pass=%u frames=%zu-%zu cursor=%ld clockRemainder=%lu\n",
                     drivePass, offset + 1, offset + count, start.cursor, start.clockRemainder);
+        if (timedReplay && offset == 0) replayClock.start();
         armPlayback(start, static_cast<DWORD>(count));
         queueFollowing(offset + count);
     };
@@ -3539,6 +3547,8 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     bool showDesktopTools = true;
     TasWindowPlacement desktopTools;
     if ((recordManual && !unattended) || replayPanels) {
+        // Keep native panel pixels, monitor placement and saved drag coordinates in the same space.
+        const DpiContext panelDpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         hud.emplace();
         telemetryHud.emplace();
         InterlockedExchange(&report.liveTelemetryEnabled, 1);
@@ -4010,6 +4020,16 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             }
             continue;
         }
+        if (driveReady && replayClock.started && !replayClock.stopped) {
+            const auto current = batchOffset + jp::Read(report.played);
+            const auto observed = RecordingClock::now();
+            const auto timing = replayClock.sample(current, observed);
+            const LONG timingTarget = unattended ? static_cast<LONG>(clockPreviewFrame) : static_cast<LONG>(movie->frames.size());
+            if (!batchFrames || current >= timingTarget || jp::Read(report.playbackError))
+                replayClock.stop(current, observed);
+            std::printf("REPLAY_TIME frame=%ld actualMs=%lld idealMs=%lld driftMs=%+lld\n",
+                        current, timing.elapsedMs, timing.idealMs(), timing.driftMs());
+        }
         if (driveReady && batchFrames) {
             const auto count = jp::Read(report.playbackCount);
             const auto total = retake ? static_cast<LONG>(clockPreviewFrame) : static_cast<LONG>(movie->frames.size());
@@ -4117,6 +4137,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 }
             }
             const auto played = batchOffset + jp::Read(result.played);
+            if (!succeeded && replayClock.started && !replayClock.stopped) replayClock.stop(played);
             if (overlap) {
                 if (succeeded) {
                     batchOffset = played;
@@ -4680,6 +4701,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                     Note("Restored checkpoint now uses the local game directory.");
                 else if (pathResult < 0)
                     Note("Could not rebase the checkpoint game directory. Replay was not started.");
+                if (report.keyboardRecovered) Note("RESTORE_KEYBOARD verified clear recovered");
                 if (jp::Read(report.controlRestoreAccepted) && restored->cursor == saved.cursor && SameTime(*restored, saved)) {
                     const bool rngMatched = load->rngSeed && restored->rngValid && restored->rngSeed == *load->rngSeed;
                     const bool diskRestoreRequested = report.controlRestore.restoreCdLastSector;
@@ -4882,6 +4904,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                         restoredCheckpoint = false;
                         pending = Drive;
                         std::printf("drive started pass=%u cursor=%ld\n", ++drivePass, restored->cursor);
+                        if (timedReplay) replayClock.start();
                         armPlayback(*restored, static_cast<DWORD>(driveTrace.size()));
                     } else {
                         MessageBeep(verified ? MB_OK : MB_ICONEXCLAMATION);
@@ -5548,10 +5571,17 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             }
             const auto seekFrame = seeking ? rewindFrames : std::nullopt;
             const auto armedSlot = pending == Save || pending == Load ? std::optional{operationSlot} : std::nullopt;
+            std::optional<ReplayTime> timing;
+            if (replayPanels && timedReplay && replayClock.started &&
+                (playingMovie || (replayClock.stopped && pending == None))) {
+                timing = replayClock.sample(frame);
+                frame = timing->frame;
+            }
             const ControlHudState hudState{phase, frame,
                 mouseX, mouseY, queuedMouse && !continuous, canToggleMouse, canRewind,
                 timelineWindow && !playingMovie ? std::nullopt : hudInput, seekFrame, canRecordContinuously, canToggleCursorLock,
-                {selectedSlot, slotHasFile, armedSlot, frames[selectedSlot - 1]}};
+                {selectedSlot, slotHasFile, armedSlot, frames[selectedSlot - 1]}, timing};
+            const DpiContext panelDpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             const auto layout = showDesktopTools ? desktopTools.Update(window, hudState, timelineWindow.has_value()) :
                                                    TasWindowLayout{};
             if (timelineWindow) {
@@ -5585,9 +5615,22 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                     layout.timeline, gameFocused);
             }
             hud->Update(hudState, layout.controls, layout.compact, gameFocused);
+            if (memoryProcess && GetTickCount64() >= nextMemorySample) {
+                nextMemorySample = GetTickCount64() + 1000;
+                unsigned long long address = 0, available = 0;
+                MEMORY_BASIC_INFORMATION region{};
+                while (address < (1ULL<<32) && VirtualQueryEx(memoryProcess.get(),
+                        reinterpret_cast<const void*>(static_cast<ULONG_PTR>(address)), &region, sizeof(region))) {
+                    if (!region.RegionSize) break;
+                    if (region.State == MEM_FREE) available += region.RegionSize;
+                    address += region.RegionSize;
+                }
+                totalMB = static_cast<LONG>((address + 524288) >> 20);
+                freeMB = static_cast<LONG>(available >> 20);
+            }
             telemetryHud->Update({phase, frame, telemetry.player, telemetry.ammoSpent, telemetry.shotTiming,
                 pickupCycle, cutscene, telemetry.memory, scriptCommandsText,
-                jp::Read(report.traceScriptCommands) != 0}, layout.telemetry, gameFocused);
+                jp::Read(report.traceScriptCommands) != 0, freeMB, totalMB}, layout.telemetry, gameFocused);
         }
         if (confineCursor || lockStepCursor || cursorLockOverride.has_value()) {
             const auto [playingLock, stepLock] = cursorModes(boundary.has_value());

@@ -9,7 +9,8 @@ $ErrorActionPreference = 'Stop'
 if ($BackgroundVerify) { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }
 $folder = (Resolve-Path -LiteralPath $RunDirectory).Path
 $preparedRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'build')).Path
-if ((Split-Path -Parent $folder) -ne $preparedRoot -or (Split-Path -Leaf $folder) -notmatch '^jp-[0-9a-f]{32}$') {
+$allowedRoots = @($preparedRoot, (Join-Path $preparedRoot 'build'))
+if ((Split-Path -Parent $folder) -notin $allowedRoots -or (Split-Path -Leaf $folder) -notmatch '^jp-[0-9a-f]{32}$') {
     throw 'Use a staged jp run from this test build.'
 }
 if (Get-Process gta-vc -ErrorAction SilentlyContinue) { throw 'Vice City is already running.' }
@@ -36,8 +37,18 @@ $run = $null
 $provider = $null
 $game = $null
 try {
-    $provider = Start-Process -FilePath (Join-Path $folder 'GTAVC-Savestates.exe') -WorkingDirectory $folder `
-        -ArgumentList ('"{0}"' -f $gameExe) -WindowStyle Hidden -PassThru
+    # Windows can consume the launcher's compatibility flag when PowerShell starts.
+    # Apply it at the provider boundary and leave the calling shell unchanged.
+    $previousLayers = $env:__COMPAT_LAYER
+    try {
+        if ($previousLayers -notmatch '\b(?:HIGHDPIAWARE|DPIUNAWARE)\b') {
+            $env:__COMPAT_LAYER = "$previousLayers HIGHDPIAWARE".Trim()
+        }
+        $provider = Start-Process -FilePath (Join-Path $folder 'GTAVC-Savestates.exe') -WorkingDirectory $folder `
+            -ArgumentList ('"{0}"' -f $gameExe) -WindowStyle Hidden -PassThru
+    } finally {
+        $env:__COMPAT_LAYER = $previousLayers
+    }
     $null = WaitLog $log 'CreateDevice ok:' 18
     $game = Get-Process gta-vc | Where-Object Path -eq $gameExe | Select-Object -First 1
     $run = & (Join-Path $PSScriptRoot 'probe-jp.ps1') -GameDirectory $gameRoot -RunDirectory $folder `

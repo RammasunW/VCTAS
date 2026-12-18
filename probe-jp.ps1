@@ -1,11 +1,11 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [ValidateSet('observe', 'prove', 'clock', 'input', 'play', 'control', 'fresh')][string] $Mode = 'observe',
     [string] $Trace,
     [string] $RunDirectory,
     [switch] $Background,
     [ValidateRange(0, 2147483647)][int] $RestoreGameMs,
-    [string] $GameDirectory = 'E:\GTAVCjpcopy',
+    [Parameter(Mandatory)][string] $GameDirectory,
     [switch] $CheckpointRng,
     [switch] $FixedMenu,
     [switch] $WaitForWindow

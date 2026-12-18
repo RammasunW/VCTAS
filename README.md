@@ -1,10 +1,12 @@
 # Vice City JP Retail TAS
 
+**RC1 · Checkpoint loaders.** Select your original JP savestate provider in Settings. The public ZIP uses that provider with disk loads by default. The experimental virtualized loader appears only with a separately authorized, hash-checked `virtualized\savestate.dll` beside the launch script. Select Original to switch back. The modified DLL and its shutdown fix are excluded pending redistribution permission. Back up movies before switching. Keep the same plugins and fade settings. Checkpoint corruption, crashes and replay divergence remain possible. Assisted RNG corrections invalidate strict verification.
+
 Toolchain for tool-assisted speedruns of **Grand Theft Auto: Vice City** on the
 **Capcom 2004 Japanese x86 retail build** — frame control, checkpoint-based
 authoring, and frame-exact verification of long runs.
 
-**Preview.** The dedicated replay build completed the 86,355-frame NoSSU take
+**RC1.** The dedicated replay build completed the 86,355-frame NoSSU take
 from frame zero in one process with logged RNG corrections. The bundled
 launcher still needs a full live replay test. Native Direct3D 8 is supported,
 and d3d8to9 is optional for D3D9 compatibility or OBS Game Capture testing.
@@ -67,17 +69,17 @@ From an **x86 Native Tools Command Prompt**:
 
 ```cmd
 call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x86 -vcvars_ver=14.44
-tas\build.cmd
+build.cmd
 ```
 
 The build produces `tas-probe.exe`, `tas-jp-probe.dll`, `tas-launcher.exe`,
-`tas-inspect.exe`, `tas-compare.exe` and `tas-extract-trace.exe` under `tas\build`,
+`tas-inspect.exe`, `tas-compare.exe` and `tas-extract-trace.exe` under `build`,
 then runs `tas-test.exe` (fixture replays; the reported mismatch at frame 437 is the
 deliberate negative case).
 
 ## Quick start
 
-1. Build, then open `tas\build\tas-launcher.exe`.
+1. Build, then open `build\tas-launcher.exe`.
 2. Point the launcher at the game folder and the provider folder; choose the run
    mode (New recording / Replay / Retake / NoSSU opening).
 3. Launch. In gameplay:

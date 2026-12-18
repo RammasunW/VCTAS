@@ -1,4 +1,6 @@
+#include "keyboard_guard.h"
 #include "replay.h"
+#include "replay_clock.h"
 #ifdef _WIN32
 #include "jp_movie.h"
 #endif
@@ -352,6 +354,38 @@ void TestLongMovieFile() {
 }
 
 int main() {
+    {
+        jp::InputStates saved{};
+        saved.keyboardOld[198] = saved.keyboardNew[198] = 255;
+        auto live = saved;
+        assert(!ClearedAfterVerifiedLoad(saved, live));
+        live.keyboardOld = {};
+        assert(!ClearedAfterVerifiedLoad(saved, live));
+        live.keyboardNew = {};
+        assert(ClearedAfterVerifiedLoad(saved, live));
+        live.keyboardOld[4] = 1;
+        assert(!ClearedAfterVerifiedLoad(saved, live));
+        live.keyboardOld = {};
+        live.mouseNew[0] = 1;
+        assert(!ClearedAfterVerifiedLoad(saved, live));
+        live.mouseNew = {};
+        live.controllerOld[2] = 1;
+        assert(!ClearedAfterVerifiedLoad(saved, live));
+    }
+    {
+        using namespace std::chrono_literals;
+        ReplayClock clock;
+        const ReplayClock::Clock::time_point t{};
+        clock.start(t);
+        assert(clock.sample(0,t).elapsedMs == 0);
+        assert(clock.sample(1000,t+33333ms).driftMs() == 0);
+        assert(clock.sample(1001,t+33467ms).driftMs() == 100);
+        assert(clock.sample(30,t+980ms).drift() == L"-00:00.020");
+        clock.stop(86355,t+2884500ms);
+        assert(clock.sample(0,t+1h).drift() == L"+00:06.000");
+        clock.start(t+1h);
+        assert(clock.sample(0,t+1h).elapsedMs == 0);
+    }
     static_assert(jp::MovieSeconds(0) == 0 && jp::MovieSeconds(29) == 0 && jp::MovieSeconds(30) == 1);
     static_assert(jp::MovieSeconds(12000) == 400 && jp::MovieSeconds(1800) == 60);
     static_assert(jp::PhoneDelayRemaining(20000, 0, 20000) == 1 &&

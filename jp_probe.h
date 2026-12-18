@@ -964,7 +964,7 @@ struct Report {
     volatile LONG liveTelemetryEnabled, liveTelemetryVersion;
     LiveTelemetry liveTelemetry;
     volatile LONG controlContinuousEpoch;
-    volatile LONG controlRestorePending, controlRestoreAccepted, controlForceSample;
+    volatile LONG controlRestorePending, controlRestoreAccepted, controlForceSample, keyboardRecovered;
     bool rebaseCheckpointDirectory;
     volatile LONG checkpointDirectoryResult;
     unsigned checkpointPathLinksRestored;

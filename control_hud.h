@@ -1,6 +1,7 @@
 #pragma once
 
 #include "jp_telemetry.h"
+#include "replay_clock.h"
 
 #include <windows.h>
 
@@ -41,6 +42,7 @@ struct ControlHudState {
     std::optional<LONG> seekFrame;
     bool continuousHotkey, cursorLockHotkey;
     HudCheckpointSlot checkpointSlot;
+    std::optional<ReplayTime> replayTime{};
     bool operator==(const ControlHudState&) const = default;
 };
 
@@ -55,6 +57,7 @@ struct TelemetryHudState {
     jp::MemoryTelemetry memory;
     std::wstring scriptCommands;
     bool scriptCommandsEnabled;
+    LONG freeMB{}, totalMB{};
     bool operator==(const TelemetryHudState&) const = default;
 };
 

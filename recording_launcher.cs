@@ -177,10 +177,13 @@ internal sealed class RecordingLauncher : Form
     private readonly CheckBox replayPanels = new CheckBox();
     private readonly CheckBox hideFade = new CheckBox();
     private readonly CheckBox lockStepCursor = new CheckBox();
+    private readonly ComboBox loader = new ComboBox();
+    private bool previousDiskChoice;
     private readonly CheckBox diskCheckpointLoads = new CheckBox();
     private readonly CheckBox traceMission = new CheckBox();
     private readonly CheckBox traceScriptCommands = new CheckBox();
     private readonly CheckBox allowSettings = new CheckBox();
+    private readonly CheckBox d3d9 = new CheckBox();
     private readonly CheckBox allowPlugins = new CheckBox();
     private readonly CheckBox dialogue = new CheckBox();
     private readonly Label recordingName = new Label();
@@ -197,7 +200,7 @@ internal sealed class RecordingLauncher : Form
     private readonly Button opening = new Button();
     private readonly Button setup = new Button();
     private InstallFolders installs = new InstallFolders {
-        GameDirectory = @"E:\GTAVCjpcopy", SavestateDirectory = @"E:\GTA Vice City Savestates"
+        GameDirectory = "", SavestateDirectory = ""
     };
     private Recording selected;
     private string lastRun;
@@ -247,7 +250,7 @@ internal sealed class RecordingLauncher : Form
         var settingsError = ReadInstalls();
         chinese = UsesChinese(installs.Language);
         SuspendLayout();
-        Text = L("Vice City TAS Launcher", "《罪恶都市》TAS 启动器") +
+        Text = L("Vice City TAS — RC1", "《罪恶都市》TAS — 候选版 1") +
             (CrossPluginReplay ? L(" — Cross-plugin replay", " — 跨插件回放") :
                 OptionalPatches ? L(" — Experimental", " — 实验版") : "");
         StartPosition = FormStartPosition.CenterScreen;
@@ -445,6 +448,11 @@ internal sealed class RecordingLauncher : Form
         details.ForeColor = Muted;
         pane.Controls.Add(recordingName);
         pane.Controls.Add(details);
+        loader.DropDownStyle = ComboBoxStyle.DropDownList;
+        bool hasVirtual = File.Exists(Path.Combine(build, "..", "virtualized", "savestate.dll"));
+        if (hasVirtual) loader.Items.Add(L("Virtualized (test)", "虚拟化（实验版）"));
+        loader.Items.Add(L("Original provider", "原版加载器"));
+        pane.Controls.Add(Field(L("Loader", "加载器"), loader));
 
         mode.DropDownStyle = ComboBoxStyle.DropDownList;
         mode.Items.AddRange(new object[] { L("Replay", "回放"), L("Retake from frame", "从指定帧续录"), L("Preview frame", "预览指定帧") });
@@ -468,10 +476,23 @@ internal sealed class RecordingLauncher : Form
         dialogue.Checked = true;
         AddCheckBox(pane, allowSettings, L("Allow changed game settings", "允许游戏设置不同"));
         AddCheckBox(pane, assistedReplay, L("Use recording RNG recovery", "使用录像的随机数恢复"));
+        AddCheckBox(pane, d3d9, L("Use d3d8to9 (OBS)", "使用 d3d8to9（OBS）"));
+        d3d9.CheckedChanged += delegate { UpdateActions(); };
+        d3d9.MouseUp += delegate(object sender, MouseEventArgs e) {
+            if (e.Button == MouseButtons.Right) ChooseD3D9Folder();
+        };
         AddCheckBox(pane, replayPanels, L("Show panels during replay", "回放时显示面板"));
         AddCheckBox(pane, hideFade, L("See through fades", "透过淡入淡出显示画面"));
         AddCheckBox(pane, lockStepCursor, L("Lock mouse during frame stepping", "逐帧操作时锁定鼠标"));
         AddCheckBox(pane, diskCheckpointLoads, L("Load checkpoints from disk", "从磁盘读取即时存档"));
+        loader.SelectedIndexChanged += delegate {
+            bool useVirtual = hasVirtual && loader.SelectedIndex == 0;
+            if (useVirtual && diskCheckpointLoads.Enabled) previousDiskChoice = diskCheckpointLoads.Checked;
+            diskCheckpointLoads.Checked = useVirtual || previousDiskChoice;
+            diskCheckpointLoads.Enabled = !useVirtual;
+        };
+        diskCheckpointLoads.Checked = previousDiskChoice = true;
+        loader.SelectedIndex = 0;
         if (CrossPluginReplay)
             AddCheckBox(pane, allowPlugins, L("Try with different plugins", "尝试使用不同插件回放"));
         hideFade.Click += delegate { fadePreferenceEdited = true; };
@@ -518,6 +539,9 @@ internal sealed class RecordingLauncher : Form
 
     private void RefreshLibrary()
     {
+        try { Directory.CreateDirectory(Path.Combine(build, "build")); }
+        catch (IOException) { } // Keep legacy and external recordings readable on read-only media.
+        catch (UnauthorizedAccessException) { }
         var folders = RecordingFolders(build).Concat(extraFolders)
             .Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase);
         recordings = folders.SelectMany(Recording.ReadFolder).OrderByDescending(item => item.Modified).ToList();
@@ -539,7 +563,9 @@ internal sealed class RecordingLauncher : Form
                 roots.Add(Path.Combine(version, "build"));
         }
 
-        foreach (string root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
+        // New run directories live in build beside the launcher. Keep legacy exports visible.
+        foreach (string root in roots.SelectMany(path => new[] { Path.Combine(path, "build"), path })
+                                     .Distinct(StringComparer.OrdinalIgnoreCase))
         {
             yield return root;
             foreach (string folder in LocalDirectories(root, "*"))
@@ -627,16 +653,21 @@ internal sealed class RecordingLauncher : Form
         hideFade.Enabled = traceMission.Enabled = traceScriptCommands.Enabled = !launching;
         lockStepCursor.Enabled = !launching;
         rename.Enabled = notes.Enabled = folder.Enabled = inspect.Enabled = available;
-        allowSettings.Enabled = available;
-        allowPlugins.Visible = CrossPluginReplay && action == LaunchMode.Replay;
+        d3d9.Visible = action == LaunchMode.Replay || action == LaunchMode.Verify;
+        d3d9.Enabled = canLaunch;
+        bool useWrapper = d3d9.Checked && (action == LaunchMode.Replay || action == LaunchMode.Verify);
+        allowSettings.Enabled = available && !useWrapper;
+        allowPlugins.Visible = CrossPluginReplay && (action == LaunchMode.Replay || action == LaunchMode.Verify);
         assistedReplay.Enabled = canLaunch && Mode == LaunchMode.Verify;
-        allowPlugins.Enabled = canLaunch;
+        allowPlugins.Enabled = canLaunch && !useWrapper;
         dialogue.Visible = action == LaunchMode.Retake;
         dialogue.Enabled = available;
         newRecording.Enabled = opening.Enabled = setup.Enabled = !launching;
         launch.Enabled = canLaunch;
         runFolder.Enabled = lastRun != null;
-        help.Text = selected == null ? L("Export a take from the timeline, then click Refresh.", "在时间轴导出版本，然后点击“刷新”。") :
+        help.Text = useWrapper && available ?
+            L("Allows different settings and plugins. Right-click d3d8to9 to change its game folder.", "允许不同的设置和插件。右键点击 d3d8to9 可更改游戏目录。") :
+            selected == null ? L("Export a take from the timeline, then click Refresh.", "在时间轴导出版本，然后点击“刷新”。") :
             action == LaunchMode.Verify ? L("Checks from frame 0. Wait for readiness before switching apps. Game closes automatically.", "从第 0 帧开始校验。请等待就绪提示再切换窗口。结束后游戏自动关闭。") :
             action == LaunchMode.Retake && !selected.CanRetake ? L("Retakes require a recording with timing and mission audio.", "续录需要包含计时和任务音频数据的录像。") :
             action == LaunchMode.Preview && !selected.HasClock ? L("This recording has no embedded timing for a frame preview.", "此录像缺少预览所需的计时数据。") :
@@ -653,7 +684,10 @@ internal sealed class RecordingLauncher : Form
             var folders = new[] { root }.Concat(LocalDirectories(root, "*")).ToList();
             var nestedBuild = Path.Combine(root, "build");
             if (Directory.Exists(nestedBuild))
+            {
                 folders.AddRange(LocalDirectories(nestedBuild, "*"));
+                folders.AddRange(LocalDirectories(Path.Combine(nestedBuild, "build"), "*"));
+            }
             var complete = folders.Where(folder => Recording.ReadFolder(folder).Any()).ToArray();
             if (complete.Length == 0)
             {
@@ -919,6 +953,44 @@ internal sealed class RecordingLauncher : Form
         return path;
     }
 
+    private string D3D9Path { get { return Path.Combine(build, "launcher-d3d9.txt"); } }
+
+    internal static bool HasWrapper(string path)
+    {
+        return !String.IsNullOrWhiteSpace(path) && File.Exists(Path.Combine(path, "gta-vc.exe")) &&
+            File.Exists(Path.Combine(path, "d3d8.dll")) && File.Exists(Path.Combine(path, "Mss32.dll")) &&
+            File.Exists(Path.Combine(path, @"data\main.scm"));
+    }
+
+    private string ChooseD3D9Folder()
+    {
+        using (var picker = new FolderBrowserDialog {
+            Description = L("Select a trusted JP game folder with d3d8to9 (d3d8.dll).", "请选择含 d3d8to9（d3d8.dll）的可信日版游戏目录。"),
+            ShowNewFolderButton = false })
+        {
+            if (picker.ShowDialog(this) != DialogResult.OK) return null;
+            if (!HasWrapper(picker.SelectedPath))
+            {
+                ShowProblem(L("Choose a complete JP game folder containing d3d8.dll.", "请选择含 d3d8.dll 的完整日版游戏目录。"));
+                return null;
+            }
+            try { File.WriteAllText(D3D9Path, picker.SelectedPath); }
+            catch (Exception ex) { ShowProblem(ex.Message); return null; }
+            return picker.SelectedPath;
+        }
+    }
+
+    private string ResolveD3D9Folder()
+    {
+        try {
+            if (File.Exists(D3D9Path)) {
+                string path = File.ReadAllText(D3D9Path).Trim();
+                if (HasWrapper(path)) return path;
+            }
+        } catch (Exception ex) { ShowProblem(ex.Message); return null; }
+        return ChooseD3D9Folder();
+    }
+
     private void StartSelected()
     {
         if (!launch.Enabled || selected == null)
@@ -940,10 +1012,20 @@ internal sealed class RecordingLauncher : Form
         int length = action == LaunchMode.Replay ? selected.Frames : (int)frame.Value;
         if (action != LaunchMode.Preview && (action == LaunchMode.Verify || length > 1000 || batch.Value < 1000))
             args.AddRange(new[] { "-BatchFrames", ((int)batch.Value).ToString(CultureInfo.InvariantCulture) });
-        if (allowSettings.Checked)
-            args.Add("-AllowUserSettingsChange");
-        if (CrossPluginReplay && (action == LaunchMode.Replay || action == LaunchMode.Verify) && allowPlugins.Checked)
-            args.Add("-AllowPluginChanges");
+        if (d3d9.Checked && (action == LaunchMode.Replay || action == LaunchMode.Verify))
+        {
+            var folder = ResolveD3D9Folder();
+            if (folder == null) return;
+            args.AddRange(new[] { "-GameDirectory", folder, "-AllowUserSettingsChange" });
+            if (CrossPluginReplay) args.Add("-AllowPluginChanges");
+        }
+        else
+        {
+            if (allowSettings.Checked)
+                args.Add("-AllowUserSettingsChange");
+            if (CrossPluginReplay && (action == LaunchMode.Replay || action == LaunchMode.Verify) && allowPlugins.Checked)
+                args.Add("-AllowPluginChanges");
+        }
         if (traceMission.Checked)
             args.Add("-TraceMission");
         StartGame(args, action == LaunchMode.Retake ?
@@ -1073,7 +1155,9 @@ internal sealed class RecordingLauncher : Form
         if (launching || (installs.MissingFile(L, OptionalPatches) != null && !ConfigureInstalls(true)))
             return;
         var options = arguments.ToList();
-        options.AddRange(new[] { "-GameDirectory", installs.GameDirectory, "-SavestateDirectory", installs.SavestateDirectory });
+        if (!options.Contains("-GameDirectory"))
+            options.AddRange(new[] { "-GameDirectory", installs.GameDirectory });
+        options.AddRange(new[] { "-SavestateDirectory", installs.SavestateDirectory });
         if (installs.GameWindowStyle == "Framed" || installs.GameWindowStyle == "Borderless")
             options.AddRange(new[] { "-GameWindowStyle", installs.GameWindowStyle });
         if (installs.SetGameWindowPosition)
@@ -1085,6 +1169,7 @@ internal sealed class RecordingLauncher : Form
             options.Add("-ShowReplayPanels");
         if (lockStepCursor.Checked)
             options.Add("-LockCursorWhileStepping");
+        options.Add(loader.Items.Count == 2 && loader.SelectedIndex == 0 ? "-VirtualizedLoader" : "-FallbackLoader");
         options.Add(diskCheckpointLoads.Checked ? "-DiskCheckpointLoads" : "-ReuseCheckpointGraphics");
         if (traceScriptCommands.Checked)
             options.Add("-TraceScriptCommands");
@@ -1120,6 +1205,15 @@ internal sealed class RecordingLauncher : Form
         }
     }
 
+    // Use physical pixels for the game and panels without changing Windows settings.
+    private static void ConfigureGameDpi(ProcessStartInfo start)
+    {
+        string layers = start.EnvironmentVariables["__COMPAT_LAYER"] ?? "";
+        if (layers.IndexOf("HIGHDPIAWARE", StringComparison.OrdinalIgnoreCase) < 0 &&
+            layers.IndexOf("DPIUNAWARE", StringComparison.OrdinalIgnoreCase) < 0)
+            start.EnvironmentVariables["__COMPAT_LAYER"] = (layers + " HIGHDPIAWARE").Trim();
+    }
+
     private async Task VerifyInBackground(string folder, int target)
     {
         string script = Path.GetFullPath(Path.Combine(build, "..", "verify-recovery.ps1"));
@@ -1131,6 +1225,7 @@ internal sealed class RecordingLauncher : Form
             RedirectStandardOutput = true, RedirectStandardError = true
         };
         start.EnvironmentVariables["VCTAS_UI_LANGUAGE"] = NativeLanguage;
+        ConfigureGameDpi(start);
         using (var process = Process.Start(start))
         {
             var errors = process.StandardError.ReadToEndAsync();
@@ -1161,6 +1256,7 @@ internal sealed class RecordingLauncher : Form
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
         start.EnvironmentVariables["VCTAS_UI_LANGUAGE"] = NativeLanguage;
+        ConfigureGameDpi(start);
         using (var process = Process.Start(start))
         {
             var output = new ConcurrentQueue<string>();

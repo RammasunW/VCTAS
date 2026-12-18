@@ -1,5 +1,7 @@
 # Vice City TAS for Japanese PC retail
 
+**RC1 · Checkpoint loaders.** Select your original JP savestate provider in Settings. The public ZIP uses that provider with disk loads by default. The experimental virtualized loader appears only with a separately authorized, hash-checked `virtualized\savestate.dll` beside the launch script. Select Original to switch back. The modified DLL and its shutdown fix are excluded pending redistribution permission. Back up movies before switching. Keep the same plugins and fade settings. Checkpoint corruption, crashes and replay divergence remain possible. Assisted RNG corrections invalidate strict verification.
+
 [简体中文使用说明](README.zh-CN.md)
 
 This Windows 10/11 test build targets the 32-bit Capcom 2004 Japanese release of GTA Vice City. The launcher uses .NET Framework 4.8 and Windows PowerShell. The archive contains the TAS tools, a verified New Game timing reference, and this guide.
@@ -10,6 +12,8 @@ This Windows 10/11 test build targets the 32-bit Capcom 2004 Japanese release of
 2. Obtain the Vice City build of [Crab1k's savestate provider](https://github.com/Crab1k/gta_savestates) from the author. Its folder needs `GTAVC-Savestates.exe`, `savestate.dll`, and `savestate.ini`. Use the default F5, F6, F7, and F9 bindings. The provider's source documentation describes its `GTAVC-Savestates.zip` packaging workflow if you already have authorized source access.
 3. Extract the whole TAS archive into a writable local folder. Keep the scripts next to `build`, and leave `tas-launcher.exe.config` beside `tas-launcher.exe`. If Windows marks a trusted copy of the ZIP as downloaded and blocks its scripts, use the ZIP's **Properties → Unblock** before extracting it. Your Windows PowerShell script policy still applies.
 4. Open `build\tas-launcher.exe`. Click **Setup…** (**设置…**), select the JP game folder and the savestate provider folder, and click **Save setup**. Choose **Auto (Windows)**, **English**, or **简体中文** under **Language**. The launcher reopens when the display language changes. New TAS windows and the input inspector use that language. Keep the game focused during startup and playback.
+
+New runs go into the `build` folder beside `tas-launcher.exe` (package path `build\build\jp-…`). Place complete exported recording folders there and click **Refresh**. Earlier exports beside the executable are also listed. Playback-only copies named `movie-input.vctas` are excluded.
 
 The tested JP `gta-vc.exe` SHA-256 is `D3415027499D15589A33FEF4ACDE90B940D17FD6D47A5B617D791CC361E5AAF8`. The provider fingerprints for this test build are below. Use these exact files to reproduce recordings from the same setup.
 
@@ -63,3 +67,7 @@ The tools archive contains the launcher and its `.config`, the x86 probe/control
 ## Replay problems and AI troubleshooting
 
 Read [Known issues and recovery](docs/RELEASE-KNOWN-ISSUES.md) before troubleshooting a mismatch or savestate failure. [The bilingual AI prompt](docs/AI-TROUBLESHOOTING.md) describes the framework and which logs to collect. Open it, fill in the placeholders, and paste it into an assistant with the relevant logs and release version. When sharing an assisted take, include the matching .recovery.tsv if present. The finished NoSSU recording is distributed separately.
+
+## Replay timing
+
+Select Replay or frame-zero verification and enable **Show panels during replay**. The frame panel compares ideal movie time (frame count divided by 30) with elapsed real time. The clock starts when the controller releases playback after the initial load. It includes stalls and batch transitions. Positive drift means the replay took longer. A repeated frame-zero replay resets the clock. The controller logs REPLAY_TIME at batch completion. These measurements exclude OBS startup and do not detect dropped capture frames when the game itself stays on time.

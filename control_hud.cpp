@@ -11,6 +11,49 @@
 #include <utility>
 
 namespace {
+// Publish the complete panel in one blit so capture never sees the background pass.
+struct PanelBuffer {
+    HDC dc{};
+    HBITMAP bitmap{};
+    LONG width{}, height{};
+    ~PanelBuffer() {
+        if (dc) DeleteDC(dc);
+        if (bitmap) DeleteObject(bitmap);
+    }
+    bool prepare(HDC target, LONG w, LONG h) {
+        if (!dc) dc = CreateCompatibleDC(target);
+        if (!dc) return false;
+        if (bitmap && width == w && height == h) return true;
+        auto next = CreateCompatibleBitmap(target, w, h);
+        if (!next) return false;
+        if (!SelectObject(dc, next)) {
+            DeleteObject(next);
+            return false;
+        }
+        if (bitmap) DeleteObject(bitmap);
+        bitmap = next;
+        width = w;
+        height = h;
+        return true;
+    }
+};
+
+template<class Draw>
+void PaintPanel(HWND window, HDC target, Draw draw) {
+    static thread_local PanelBuffer buffer;
+    RECT rect{};
+    if (!GetClientRect(window, &rect) || IsRectEmpty(&rect)) return;
+    if (buffer.prepare(target, rect.right, rect.bottom)) {
+        const int saved = SaveDC(buffer.dc);
+        if (saved) {
+            draw(buffer.dc);
+            RestoreDC(buffer.dc, saved);
+            if (BitBlt(target, 0, 0, rect.right, rect.bottom, buffer.dc, 0, 0, SRCCOPY)) return;
+        }
+    }
+    draw(target);
+}
+
 constexpr wchar_t windowClass[] = L"VcTasControlHud";
 constexpr wchar_t telemetryClass[] = L"VcTasTelemetry";
 constexpr int panelWidth = 312, compactHeight = 132, guideHeight = 302, mouseGuideHeight = 347;
@@ -18,7 +61,7 @@ constexpr LONG timelineWidth = 480, timelineHeight = 282;
 constexpr LONG desktopMargin = 12;
 constexpr int inputHeight = 100;
 constexpr int checkpointSlotHeight = 44;
-constexpr LONG telemetryHeight = 660;
+constexpr LONG telemetryHeight = 626;
 static_assert(jp::DisplayScriptOffset(0x3781Eu) == 1846);
 constexpr COLORREF background = RGB(17, 23, 31), surface = RGB(28, 38, 50), border = RGB(61, 79, 99),
                    text = RGB(239, 246, 252), muted = RGB(169, 188, 205), accent = RGB(114, 232, 207),
@@ -164,7 +207,74 @@ BOOL CALLBACK FindTelemetrySpace(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
     return TRUE;
 }
 
-void PositionTool(HWND window, const std::optional<RECT>& next, bool foreground,
+constexpr wchar_t panelPositionFile[] = L"\\ViceCityTAS-panel-positions.ini";
+
+std::wstring PanelPositionPath() {
+    wchar_t directory[MAX_PATH]{};
+    const auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", directory, MAX_PATH);
+    return length && length < MAX_PATH ? std::wstring(directory) + panelPositionFile : L"";
+}
+
+std::optional<RECT> SavedPanelBounds(const std::optional<RECT>& bounds, const wchar_t* panel) {
+    if (!bounds)
+        return {};
+    const auto path = PanelPositionPath();
+    wchar_t value[96]{};
+    POINT point{};
+    if (path.empty() || !GetPrivateProfileStringW(panel, L"Position", L"", value, 96, path.c_str()) ||
+        swscanf_s(value, L"%ld %ld", &point.x, &point.y) != 2 || !MonitorFromPoint(point, MONITOR_DEFAULTTONULL))
+        return bounds;
+    auto placed = *bounds;
+    OffsetRect(&placed, point.x - placed.left, point.y - placed.top);
+    return placed;
+}
+
+bool HandlePanelDrag(HWND window, UINT message, LPARAM position, const wchar_t* panel) {
+    if (message == WM_LBUTTONDOWN)
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    // The header is the drag handle. Keep the game focused while moving it.
+    static HWND dragging = nullptr;
+    static POINT grab{}, origin{};
+    if (message == WM_LBUTTONDOWN && HIWORD(position) < 32) {
+        RECT rect{};
+        GetWindowRect(window, &rect);
+        origin = {rect.left, rect.top};
+        GetCursorPos(&grab);
+        dragging = window;
+        SetCapture(window);
+        return true;
+    }
+    if (message == WM_RBUTTONUP && HIWORD(position) < 32) {
+        const auto path = PanelPositionPath();
+        if (!path.empty())
+            WritePrivateProfileStringW(panel, L"Position", nullptr, path.c_str());
+        return true;
+    }
+    if (dragging != window)
+        return false;
+    if (message == WM_MOUSEMOVE) {
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        SetWindowPos(window, nullptr, origin.x + cursor.x - grab.x, origin.y + cursor.y - grab.y,
+                     0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+        return true;
+    }
+    if (message == WM_LBUTTONUP || message == WM_CAPTURECHANGED) {
+        dragging = nullptr;
+        RECT rect{};
+        GetWindowRect(window, &rect);
+        const auto path = PanelPositionPath();
+        const auto value = std::to_wstring(rect.left) + L" " + std::to_wstring(rect.top);
+        if (!path.empty())
+            WritePrivateProfileStringW(panel, L"Position", value.c_str(), path.c_str());
+        if (GetCapture() == window)
+            ReleaseCapture();
+        return true;
+    }
+    return false;
+}
+
+void PositionTool(HWND window, const std::optional<RECT>& next, bool /*foreground*/,
                   RECT& bounds, bool& visible, bool& topmost) {
     if (!next) {
         if (visible)
@@ -172,12 +282,14 @@ void PositionTool(HWND window, const std::optional<RECT>& next, bool foreground,
         visible = false;
         return;
     }
-    if (!visible || topmost != foreground || !EqualRect(&*next, &bounds)) {
-        visible = SetWindowPos(window, foreground ? HWND_TOPMOST : HWND_NOTOPMOST, next->left, next->top,
+    RECT current{};
+    GetWindowRect(window, &current);
+    if (!visible || !topmost || !EqualRect(&*next, &current)) {
+        visible = SetWindowPos(window, HWND_TOPMOST, next->left, next->top,
                                next->right - next->left, next->bottom - next->top,
-                               SWP_NOACTIVATE | SWP_SHOWWINDOW) != FALSE;
+                               SWP_NOACTIVATE | SWP_SHOWWINDOW | (topmost ? SWP_NOZORDER : 0)) != FALSE;
         bounds = *next;
-        topmost = foreground;
+        topmost = true;
     }
 }
 
@@ -292,10 +404,10 @@ std::wstring DisplayName(std::string_view name) {
     return {name.begin(), name.end()};
 }
 
-void DrawMemory(HDC dc, const jp::MemoryTelemetry& memory, int top) {
+int DrawMemory(HDC dc, const jp::MemoryTelemetry& memory, int top) {
     if (!memory.available) {
         Label(dc, {22, top, 291, top + 26}, ui::Text(L"Waiting for live gameplay", L"等待进入正常游戏画面"), muted);
-        return;
+        return top + 26;
     }
     int y = top;
     constexpr int rowHeight = 20;
@@ -384,6 +496,7 @@ void DrawMemory(HDC dc, const jp::MemoryTelemetry& memory, int top) {
     }
     if (!memory.scriptCount)
         row(ui::Text(L"Script", L"任务脚本"), L"—");
+    return y;
 }
 
 void DrawPanel(HDC dc, const ControlHudState& state, bool compact) {
@@ -401,7 +514,7 @@ void DrawPanel(HDC dc, const ControlHudState& state, bool compact) {
                              ui::Text(L"Segoe UI", L"Microsoft YaHei UI"));
     HGDIOBJ prior = SelectObject(dc, bold ? bold : GetStockObject(DEFAULT_GUI_FONT));
     Label(dc, {14, 8, 151, 36}, ui::Text(L"Vice City TAS", L"《罪恶都市》TAS"), text);
-    const auto* phase = PhaseText(state.phase);
+    const auto* phase = state.replayTime && state.phase == HudPhase::Retaking ? ui::Text(L"Replaying", L"正在回放") : PhaseText(state.phase);
     wchar_t seek[32];
     if (state.seekFrame) {
         swprintf_s(seek, state.phase == HudPhase::LoadArmed ? ui::Text(L"F9 to seek %ld", L"按 F9 跳到第 %ld 帧") : ui::Text(L"Seeking %ld", L"正在跳到第 %ld 帧"), *state.seekFrame);
@@ -415,41 +528,53 @@ void DrawPanel(HDC dc, const ControlHudState& state, bool compact) {
     else
         swprintf_s(frame, L"%ls", ui::Text(L"Frame \u2014", L"帧 —"));
     Label(dc, {23, 49, 145, 72}, frame, text);
-    Label(dc, {170, 49, 294, 72}, state.queuedMouse ? ui::Text(L"Queued mouse", L"鼠标位移预设") : ui::Text(L"Live mouse", L"实时鼠标"),
-          state.queuedMouse ? highlight : accent);
-    SelectObject(dc, regular ? regular : GetStockObject(DEFAULT_GUI_FONT));
-    wchar_t axes[36];
-    swprintf_s(axes, L"X %+d    Y %+d", state.mouseX, state.mouseY);
-    if (state.frame >= 0)
-        Label(dc, {23, 73, 145, 96}, ui::MovieTime(static_cast<unsigned>(state.frame)).c_str(), muted);
-    if (state.queuedMouse)
-        Label(dc, {170, 73, 294, 96}, axes, muted);
+    if (state.replayTime) {
+        const auto& timer = *state.replayTime;
+        Label(dc, {170, 49, 294, 72}, ui::Text(L"Real time", L"实际用时"), accent);
+        SelectObject(dc, regular ? regular : GetStockObject(DEFAULT_GUI_FONT));
+        Label(dc, {23, 73, 145, 96}, ReplayTime::format(timer.idealMs()).c_str(), muted);
+        Label(dc, {170, 73, 294, 96}, ReplayTime::format(timer.elapsedMs).c_str(), text);
+        Fill(dc, {14, 109, 298, 149}, surface);
+        Label(dc, {22, 110, 165, 148}, ui::Text(L"Drift vs 30 FPS", L"相对 30 帧的偏差"), muted);
+        Label(dc, {165, 110, 290, 148}, timer.drift().c_str(),
+              timer.driftMs() > 100 ? highlight : accent, DT_RIGHT);
+    } else {
+        Label(dc, {170, 49, 294, 72}, state.queuedMouse ? ui::Text(L"Queued mouse", L"鼠标位移预设") : ui::Text(L"Live mouse", L"实时鼠标"),
+              state.queuedMouse ? highlight : accent);
+        SelectObject(dc, regular ? regular : GetStockObject(DEFAULT_GUI_FONT));
+        wchar_t axes[36];
+        swprintf_s(axes, L"X %+d    Y %+d", state.mouseX, state.mouseY);
+        if (state.frame >= 0)
+            Label(dc, {23, 73, 145, 96}, ui::MovieTime(static_cast<unsigned>(state.frame)).c_str(), muted);
+        if (state.queuedMouse)
+            Label(dc, {170, 73, 294, 96}, axes, muted);
 
-    const auto& slot = state.checkpointSlot;
-    Fill(dc, {14, 109, 298, 149}, surface);
-    const auto name = ui::Text(L"Slot ", L"槽 ") + std::to_wstring(slot.selected) +
-        (slot.selected == 1 ? ui::Text(L"  \u00B7  Movie start", L"  ·  录像起点") : ui::Text(L"  \u00B7  Retry point", L"  ·  重试点"));
-    Label(dc, {22, 109, 207, 130}, name.c_str(), accent);
-    const std::wstring fileStatus = !slot.hasFile ? ui::Text(L"Unknown", L"未知") : !*slot.hasFile ? ui::Text(L"Empty", L"空") :
-        slot.frame ? ui::Text(L"Frame ", L"帧 ") + std::to_wstring(*slot.frame) : ui::Text(L"Occupied", L"已有存档");
-    Label(dc, {188, 109, 290, 130}, fileStatus.c_str(), muted, DT_RIGHT);
-    std::wstring slotHint = ui::Text(L"F6 Previous slot    F7 Next slot", L"F6 上一槽    F7 下一槽");
-    COLORREF slotHintColor = muted;
-    if (slot.armed && state.phase == HudPhase::SaveArmed) {
-        slotHintColor = highlight;
-        if (*slot.armed != slot.selected)
-            slotHint = ui::Text(L"Select armed slot ", L"请先选回槽 ") + std::to_wstring(*slot.armed) + ui::Text(L" before F5", L"，再按 F5");
-        else
-            slotHint = (!slot.hasFile ? ui::Text(L"F5 may overwrite slot ", L"F5 可能覆盖槽 ") :
-                         *slot.hasFile ? ui::Text(L"F5 overwrites slot ", L"F5 将覆盖槽 ") : ui::Text(L"F5 saves to slot ", L"F5 保存到槽 ")) +
-                std::to_wstring(slot.selected);
-    } else if (slot.armed && state.phase == HudPhase::LoadArmed) {
-        slotHintColor = highlight;
-        slotHint = (*slot.armed == slot.selected ? ui::Text(L"F9 loads slot ", L"F9 读取槽 ") : ui::Text(L"Select armed slot ", L"请先选回槽 ")) +
-            std::to_wstring(*slot.armed) + (*slot.armed == slot.selected ? L"" : ui::Text(L" before F9", L"，再按 F9"));
+        const auto& slot = state.checkpointSlot;
+        Fill(dc, {14, 109, 298, 149}, surface);
+        const auto name = ui::Text(L"Slot ", L"槽 ") + std::to_wstring(slot.selected) +
+            (slot.selected == 1 ? ui::Text(L"  \u00B7  Movie start", L"  ·  录像起点") : ui::Text(L"  \u00B7  Retry point", L"  ·  重试点"));
+        Label(dc, {22, 109, 207, 130}, name.c_str(), accent);
+        const std::wstring fileStatus = !slot.hasFile ? ui::Text(L"Unknown", L"未知") : !*slot.hasFile ? ui::Text(L"Empty", L"空") :
+            slot.frame ? ui::Text(L"Frame ", L"帧 ") + std::to_wstring(*slot.frame) : ui::Text(L"Occupied", L"已有存档");
+        Label(dc, {188, 109, 290, 130}, fileStatus.c_str(), muted, DT_RIGHT);
+        std::wstring slotHint = ui::Text(L"F6 Previous slot    F7 Next slot", L"F6 上一槽    F7 下一槽");
+        COLORREF slotHintColor = muted;
+        if (slot.armed && state.phase == HudPhase::SaveArmed) {
+            slotHintColor = highlight;
+            if (*slot.armed != slot.selected)
+                slotHint = ui::Text(L"Select armed slot ", L"请先选回槽 ") + std::to_wstring(*slot.armed) + ui::Text(L" before F5", L"，再按 F5");
+            else
+                slotHint = (!slot.hasFile ? ui::Text(L"F5 may overwrite slot ", L"F5 可能覆盖槽 ") :
+                             *slot.hasFile ? ui::Text(L"F5 overwrites slot ", L"F5 将覆盖槽 ") : ui::Text(L"F5 saves to slot ", L"F5 保存到槽 ")) +
+                    std::to_wstring(slot.selected);
+        } else if (slot.armed && state.phase == HudPhase::LoadArmed) {
+            slotHintColor = highlight;
+            slotHint = (*slot.armed == slot.selected ? ui::Text(L"F9 loads slot ", L"F9 读取槽 ") : ui::Text(L"Select armed slot ", L"请先选回槽 ")) +
+                std::to_wstring(*slot.armed) + (*slot.armed == slot.selected ? L"" : ui::Text(L" before F9", L"，再按 F9"));
+        }
+        Label(dc, {22, 128, 290, 148}, slotHint.c_str(), slotHintColor);
+
     }
-    Label(dc, {22, 128, 290, 148}, slotHint.c_str(), slotHintColor);
-
     POINT contents{};
     OffsetViewportOrgEx(dc, 0, checkpointSlotHeight, &contents);
     const int offset = state.lastInput ? inputHeight : 0;
@@ -521,8 +646,11 @@ void DrawTelemetryPanel(HDC dc, const TelemetryHudState& state) {
         DrawTelemetry(dc, state.player, state.ammoSpent, state.shotTiming, state.pickupCycle);
         SetViewportOrgEx(dc, priorOrigin.x, priorOrigin.y, nullptr);
     }
-    DrawMemory(dc, state.memory, 196);
-    constexpr int commandsTop = 478;
+    const int ySpace = DrawMemory(dc, state.memory, 196) + 2;
+    const auto space = state.totalMB ? std::to_wstring(state.freeMB) + L" / " + std::to_wstring(state.totalMB) + L" MB" : L"—";
+    Label(dc, {22,ySpace,151,ySpace+20}, ui::Text(L"Virtual free / total", L"虚拟空间 可用/总计"), muted);
+    Label(dc, {151,ySpace,291,ySpace+20}, space.c_str(), accent, DT_RIGHT);
+    const int commandsTop = ySpace + 22;
     Label(dc, {22, commandsTop, 291, commandsTop + 18}, ui::Text(L"Processed script commands", L"已执行的脚本指令"), text);
     if (state.scriptCommands.empty()) {
         const auto* message = state.scriptCommandsEnabled ?
@@ -593,7 +721,7 @@ ControlHud::ControlHud() {
     window.lpszClassName = windowClass;
     if (!RegisterClassW(&window) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         return;
-    window_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+    window_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_APPWINDOW,
                               windowClass, ui::Text(L"Vice City TAS controls", L"《罪恶都市》TAS 控制台"), WS_POPUP, 0, 0, panelWidth, guideHeight,
                               nullptr, nullptr, instance, this);
 }
@@ -609,7 +737,8 @@ void ControlHud::Update(const ControlHudState& state, const std::optional<RECT>&
     const bool redraw = state != state_ || compact_ != compact;
     state_ = state;
     compact_ = compact;
-    PositionTool(window_, bounds, foreground, bounds_, visible_, topmost_);
+    if (GetCapture() != window_)
+        PositionTool(window_, SavedPanelBounds(bounds, L"Controls"), foreground, bounds_, visible_, topmost_);
     if (visible_ && redraw)
         InvalidateRect(window_, nullptr, FALSE);
     MSG message;
@@ -618,6 +747,8 @@ void ControlHud::Update(const ControlHudState& state, const std::optional<RECT>&
 }
 
 LRESULT CALLBACK ControlHud::WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (HandlePanelDrag(window, message, lParam, L"Controls"))
+        return 0;
     if (message == WM_NCCREATE) {
         const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
@@ -630,7 +761,9 @@ LRESULT CALLBACK ControlHud::WindowProc(HWND window, UINT message, WPARAM wParam
         PAINTSTRUCT paint{};
         HDC dc = BeginPaint(window, &paint);
         if (hud && dc)
-            DrawPanel(dc, hud->state_, hud->compact_);
+            PaintPanel(window, dc, [&](HDC surfaceDC) {
+                DrawPanel(surfaceDC, hud->state_, hud->compact_);
+            });
         EndPaint(window, &paint);
         return 0;
     }
@@ -646,7 +779,7 @@ TelemetryHud::TelemetryHud() {
     if (!RegisterClassW(&window) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         return;
     // A layered window passes pointer events through even when it falls back over the game.
-    window_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED,
+    window_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_APPWINDOW | WS_EX_LAYERED,
         telemetryClass, ui::Text(L"Vice City TAS gameplay monitor", L"《罪恶都市》TAS 游戏状态监视"),
         WS_POPUP, 0, 0, panelWidth, telemetryHeight, nullptr, nullptr, instance, this);
     if (window_)
@@ -663,7 +796,8 @@ void TelemetryHud::Update(const TelemetryHudState& state, const std::optional<RE
         return;
     const bool redraw = state != state_;
     state_ = state;
-    PositionTool(window_, bounds, foreground, bounds_, visible_, topmost_);
+    if (GetCapture() != window_)
+        PositionTool(window_, SavedPanelBounds(bounds, L"Gameplay"), foreground, bounds_, visible_, topmost_);
     if (visible_ && redraw)
         InvalidateRect(window_, nullptr, FALSE);
     MSG message;
@@ -672,13 +806,20 @@ void TelemetryHud::Update(const TelemetryHudState& state, const std::optional<RE
 }
 
 LRESULT CALLBACK TelemetryHud::WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (HandlePanelDrag(window, message, lParam, L"Gameplay"))
+        return 0;
     switch (message) {
     case WM_NCCREATE: {
         const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
         break;
     }
-    case WM_NCHITTEST: return HTTRANSPARENT;
+    case WM_NCHITTEST: {
+        RECT rect{};
+        GetWindowRect(window, &rect);
+        const auto y = static_cast<short>(HIWORD(lParam));
+        return y >= rect.top && y < rect.top + 32 ? HTCLIENT : HTTRANSPARENT;
+    }
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
@@ -686,7 +827,9 @@ LRESULT CALLBACK TelemetryHud::WindowProc(HWND window, UINT message, WPARAM wPar
         PAINTSTRUCT paint{};
         const auto dc = BeginPaint(window, &paint);
         if (hud && dc)
-            DrawTelemetryPanel(dc, hud->state_);
+            PaintPanel(window, dc, [&](HDC surfaceDC) {
+                DrawTelemetryPanel(surfaceDC, hud->state_);
+            });
         EndPaint(window, &paint);
         return 0;
     }
@@ -892,7 +1035,8 @@ void TimelineWindow::Update(TimelineWindowState state, const std::optional<RECT>
     state_ = std::move(state);
     checkpointPage_ = (std::min)(checkpointPage_, state_.checkpoints.empty() ? std::size_t{} :
         (state_.checkpoints.size() - 1) / checkpointsPerPage);
-    PositionTool(window_, bounds, foreground, bounds_, visible_, topmost_);
+    if (GetCapture() != window_)
+        PositionTool(window_, SavedPanelBounds(bounds, L"Timeline"), foreground, bounds_, visible_, topmost_);
     RegisterShortcuts(visible_ && foreground && state_.seekingEnabled);
     if (!visible_ || !foreground)
         request_.reset();
@@ -1009,6 +1153,7 @@ LRESULT CALLBACK TimelineWindow::WindowProc(HWND window, UINT message, WPARAM wP
         const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
         SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
     }
+    if (HandlePanelDrag(window, message, lParam, L"Timeline")) return 0;
     auto* timeline = reinterpret_cast<TimelineWindow*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     switch (message) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
@@ -1027,8 +1172,10 @@ LRESULT CALLBACK TimelineWindow::WindowProc(HWND window, UINT message, WPARAM wP
         PAINTSTRUCT paint{};
         HDC dc = BeginPaint(window, &paint);
         if (timeline && dc)
-            DrawTimeline(dc, timeline->state_, timeline->notice_,
-                timeline->ViewedAlternate(timeline->state_.hasAlternate), timeline->checkpointPage_);
+            PaintPanel(window, dc, [&](HDC surfaceDC) {
+                DrawTimeline(surfaceDC, timeline->state_, timeline->notice_,
+                    timeline->ViewedAlternate(timeline->state_.hasAlternate), timeline->checkpointPage_);
+            });
         EndPaint(window, &paint);
         return 0;
     }

@@ -1,3 +1,4 @@
+#include "keyboard_guard.h"
 #include "jp_probe.h"
 #include "jp_mission_marker.h"
 
@@ -653,7 +654,9 @@ bool ApplyCheckpoint(const jp::ControlRestore& restore, jp::ControlBoundary& bou
     if (restore.checkGameplayDigest &&
         (!boundary.gameplayDigestValid || boundary.gameplayDigest != restore.gameplayDigest))
         return false;
-    if (restore.restoreRng && (boundary.input != restore.input || !rngRecord ||
+    report->keyboardRecovered=0;
+    const bool recoverKeyboard=restore.restoreRng && restore.checkGameplayDigest && ClearedAfterVerifiedLoad(restore.input,boundary.input);
+    if (restore.restoreRng && ((!recoverKeyboard && boundary.input != restore.input) || !rngRecord ||
         ReadField<DWORD>(rngRecord, jp::rngSeedOffset) != restore.liveSeed))
         return false;
     const auto matchesPool = [](DWORD global, const auto& saved) {
@@ -824,6 +827,16 @@ bool ApplyCheckpoint(const jp::ControlRestore& restore, jp::ControlBoundary& bou
         report->checkpointLiveScan[i] = ReadGlobal<DWORD>(jp::checkpointLiveScanWords[i]);
     FillSkinDump();
     FillPoolDump();
+    if (recoverKeyboard) {
+        jp::InputStates live{};
+        TransferInput(live);
+        if (!ClearedAfterVerifiedLoad(restore.input,live)) { return false; }
+        std::memcpy(reinterpret_cast<void*>(jp::keyboardOld),restore.input.keyboardOld.data(),restore.input.keyboardOld.size());
+        std::memcpy(reinterpret_cast<void*>(jp::keyboardNew),restore.input.keyboardNew.data(),restore.input.keyboardNew.size());
+        TransferInput(boundary.input);
+        if (boundary.input != restore.input) { return false; }
+        report->keyboardRecovered=1;
+    }
     boundary.cursor = restore.cursor;
     boundary.clockRemainder = restore.clockRemainder;
     return true;

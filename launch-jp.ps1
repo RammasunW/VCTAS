@@ -1,8 +1,9 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
-    [string] $GameDirectory = 'E:\GTAVCjpcopy',
-    [string] $SavestateDirectory = 'E:\GTA Vice City Savestates',
+    [Parameter(Mandatory)][string] $GameDirectory,
+    [Parameter(Mandatory)][string] $SavestateDirectory,
     [switch] $SavestateWindowed,
+    [switch] $VirtualizedLoader, [switch] $FallbackLoader,
     [switch] $DiskCheckpointLoads,
     [switch] $ReuseCheckpointGraphics,
     [ValidateSet('Default', 'Framed', 'Borderless')][string] $GameWindowStyle = 'Default',
@@ -67,6 +68,16 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($VirtualizedLoader -and $FallbackLoader) { throw 'Choose one checkpoint loader.' }
+$virtualHash = 'FBA346BECE9FC9256D4264A46A3A1F8982B20E8B4F31FC5F9C4C1168009A3C7D'
+if ($VirtualizedLoader) {
+    if ($ReuseCheckpointGraphics) { throw 'Virtualized mode requires disk checkpoint loads.' }
+    $DiskCheckpointLoads = [switch]$true
+    $virtualPath = Join-Path $PSScriptRoot 'virtualized\savestate.dll'
+    if (!(Test-Path -LiteralPath $virtualPath) -or (Get-FileHash -LiteralPath $virtualPath).Hash -ne $virtualHash) {
+        throw 'Virtualized loader missing or changed. Select Original provider. 虚拟化加载器缺失或已更改，请选择备用加载器。'
+    }
+}
 if ($DiskCheckpointLoads -and $ReuseCheckpointGraphics) {
     throw 'Choose disk recreation or reuse of same-session graphics.'
 }
@@ -300,6 +311,7 @@ if ($TraceStreamingIO -and (!$replayMovie -or ($PreviewFrame -and $TraceStreamin
 if ($AllowUserSettingsChange -and !$replayMovie) {
     throw 'Use -AllowUserSettingsChange with -Movie or -Draft.'
 }
+if ($FromFrameZero -and $Retake -and $PreviewFrame -gt 0 -and $PreviewFrame -lt $BatchFrames) { $BatchFrames = $PreviewFrame }
 $backgroundStage = $PrepareOnly -and $FromFrameZero -and $Retake -and $BatchFrames -and $PreviewFrame
 if ($AssistedReplay -and (!$backgroundStage -or !$Movie -or $Draft)) {
     throw 'Assisted replay requires background verification from frame zero.'
@@ -444,7 +456,9 @@ if ($settingsChanged.Count) {
 }
 
 # Each run keeps its own launcher log and snapshots in the ignored build tree.
-$runDirectory = Join-Path $PSScriptRoot ('build\jp-' + [guid]::NewGuid().ToString('N'))
+$recordingsRoot = Join-Path $PSScriptRoot 'build\build'
+$null = [IO.Directory]::CreateDirectory($recordingsRoot)
+$runDirectory = Join-Path $recordingsRoot ('jp-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $runDirectory
 $launcherName = 'GTAVC-Savestates.exe'
 foreach ($name in $launcherName, 'savestate.dll') {
@@ -452,7 +466,9 @@ foreach ($name in $launcherName, 'savestate.dll') {
 }
 
 $launcherConfig = Get-Content -LiteralPath (Join-Path $SavestateDirectory 'savestate.ini') -Raw
-if ($AssistedReplay -and (Get-FileHash -LiteralPath (Join-Path $sourceRun $Movie)).Hash -eq
+if ($VirtualizedLoader) {
+    Copy-Item -LiteralPath $virtualPath -Destination $runDirectory -Force
+} elseif (!$FallbackLoader -and $AssistedReplay -and (Get-FileHash -LiteralPath (Join-Path $sourceRun $Movie)).Hash -eq
     '945366ED3B9304928FC353FDA6950E9E37FBB265AAC0C390B5B68222EC007F11') {
     $legacyProvider = Join-Path $sourceRun 'savestate.dll'
     if (!(Test-Path -LiteralPath $legacyProvider) -or
@@ -489,6 +505,7 @@ $manifest = [ordered]@{
     CheckpointRng = $CheckpointRng.IsPresent
     GameFiles = $gameFiles
     UserSettings = $userSettings
+    CheckpointLoader = $(if ($VirtualizedLoader) { 'Virtualized' } else { 'Current' })
     SavestateFiles = [ordered]@{}
     SavestateWindowed = [bool]$windowed
 }
@@ -634,6 +651,13 @@ if ($sourceRun) {
         foreach ($entry in $manifest[$category].GetEnumerator()) {
             if ($AllowPluginChanges -and $category -eq 'GameFiles' -and $entry.Key -in $patchDifferences) { continue }
             $sourceProperty = $sourceManifest.$category.PSObject.Properties[$entry.Key]
+            if ($category -eq 'SavestateFiles' -and $entry.Key -eq 'savestate.dll' -and $sourceProperty -and
+                $sourceProperty.Value -ne $entry.Value -and
+                (($VirtualizedLoader -and $entry.Value -eq $virtualHash) -or (($FallbackLoader -and $sourceProperty.Value -eq $virtualHash) -or (($VirtualizedLoader -or $FallbackLoader) -and $sourceProperty.Value -eq 'F9599EE10B9F905BCF9774DC983B8E48D0F9B5F7AE80EDD87B2EF67C3B02CFF1')))) {
+                $manifest.SourceLoaderSHA256 = $sourceProperty.Value
+                if (!$ResultJson) { Write-Warning 'Using a different checkpoint loader. Verify the replay.' }
+                continue
+            }
             if ($category -eq 'SavestateFiles' -and $entry.Key -eq 'savestate.ini' -and
                 $sourceProperty -and $sourceProperty.Value -ne $entry.Value -and
                 $sourceManifest.Game -and ($sourceManifest.Game -cne $game -or $tryOtherWindowMode)) {
@@ -885,6 +909,8 @@ if ($PreviewWithoutFade) {
     $manifest.PreviewWithoutFade = $true
     Set-Content -LiteralPath (Join-Path $runDirectory 'preview-without-fade.v1') -Value 'VCTASJP-PREVIEW-FADE1' -Encoding Ascii
 }
+if ($VirtualizedLoader -and $manifest.SavestateFiles['savestate.dll'] -ne $virtualHash) { throw 'Staged virtual loader hash mismatch.' }
+if ($FallbackLoader -and $manifest.SavestateFiles['savestate.dll'] -eq $virtualHash) { throw 'Select the original provider folder in Settings for fallback mode.' }
 if ($DiskCheckpointLoads -or $ReuseCheckpointGraphics) {
     # Keep the provider fingerprint tied to the original configuration. The
     # disk loader checks the arena base and used size, not the old reservation.
@@ -989,8 +1015,18 @@ if (!$PrepareOnly) {
             throw "The controller did not preload the fixed-menu test. $reason Logs are in $runDirectory"
         }
     }
-    $launcher = Start-Process -FilePath (Join-Path $runDirectory $launcherName) `
-        -WorkingDirectory $runDirectory -ArgumentList ('"{0}"' -f $game) -WindowStyle Hidden -PassThru
+    # Windows can consume the launcher's compatibility flag when PowerShell starts.
+    # Apply it at the provider boundary and leave the calling shell unchanged.
+    $previousLayers = $env:__COMPAT_LAYER
+    try {
+        if ($previousLayers -notmatch '\b(?:HIGHDPIAWARE|DPIUNAWARE)\b') {
+            $env:__COMPAT_LAYER = "$previousLayers HIGHDPIAWARE".Trim()
+        }
+        $launcher = Start-Process -FilePath (Join-Path $runDirectory $launcherName) `
+            -WorkingDirectory $runDirectory -ArgumentList ('"{0}"' -f $game) -WindowStyle Hidden -PassThru
+    } finally {
+        $env:__COMPAT_LAYER = $previousLayers
+    }
     $launcherId = $launcher.Id
     if ($Control) {
         $providerLog = Join-Path $runDirectory 'savestate.log'
