@@ -33,7 +33,7 @@ struct Bytes{
     unsigned count(){return get<unsigned>()&65535;}
 };
 struct Model{Mesh mesh;V lo,hi;};
-struct Part{V center;float radius;Mesh mesh;};
+struct Part{V center;float radius;Mesh mesh;unsigned area=0;};
 struct World{
     vector<Part> parts;
     unordered_map<int,Model> cars;
@@ -100,11 +100,12 @@ struct World{
                 if(!inst||!(row>>name))continue;
                 auto it=models.find(lower(name));if(it==models.end()||it->second.mesh.empty())continue;
                 float a[11];int n=0;while(n<11&&row>>a[n])n++;
-                if(n<10||(n==11&&a[0]!=0&&a[0]!=13))continue;
+                if(n<10||(n==11&&!(a[0]>=0&&a[0]<=255)))continue;
                 auto v=a+n-10;V pos{v[0],v[1],v[2]},q{-v[6],-v[7],-v[8]};
                 auto transform=[&](V x){return pos+x+cross(q,x*v[9]+cross(q,x))*2;};
                 auto& model=it->second;
                 Part part{transform((model.lo+model.hi)*.5f),(model.hi-model.lo).length()*.5f,{}};
+                if(n==11)part.area=unsigned(a[0]);
                 if(!part.center.valid()||!(part.radius<5000))continue;
                 for(auto& t:model.mesh)part.mesh.push_back({transform(t.a),transform(t.b),transform(t.c),t.mat});
                 tris+=part.mesh.size();parts.push_back(move(part));

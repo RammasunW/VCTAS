@@ -6,8 +6,7 @@ Road View 在独立窗口中跟随汤米或他驾驶的载具。游戏里向后�
 游戏把汤米传送到其他地点，视角也会随之移动。
 
 ## 快速开始
-1. 安装支持 C++20 的 Visual Studio 和 Windows SDK，打开 x86 本机工具命令提示符，在本目录运行 build.cmd。将 GameFolder.example.txt 复制为 GameFolder.txt。无需安装，也不需要 TAS 启动器、
-   即时存档模组或额外插件。请自行准备 PC 版游戏。
+1. 使用压缩包时，请完整解压至可写目录。若使用源码，请在支持 C++20 和 Windows SDK 的 Visual Studio x86 本机工具命令提示符中运行 build.cmd，再将 GameFolder.example.txt 复制为 GameFolder.txt。请自行准备游戏。无需安装 TAS 或即时存档模组。
 2. 用记事本打开 GameFolder.txt，将示例替换为游戏目录的完整路径并保存。
    该目录应包含 gta-vc.exe、data 和 models。只写一行，不加引号，
    不要在路径末尾加上 gta-vc.exe。例如
@@ -17,6 +16,12 @@ Road View 在独立窗口中跟随汤米或他驾驶的载具。游戏里向后�
 4. 正常启动游戏并进入游玩状态。也可以先启动游戏。请只运行一个
    gta-vc.exe。工具会自动识别 2004 年日版（JP）和国际版 1.0（INTL 1.0）。
    暂不支持其他版本。
+
+### GPU 与室内视角
+
+Road View 单独使用 Direct3D 11，与游戏的 D3D8 或 D3D9 设置无关。底栏显示 D3D11 或 CPU。发生错误时会切回软件渲染，并写入 Renderer.log。如需强制软件渲染，启动前在 RoadView.exe 旁新建空文件 software.flag。删除该文件即可重试 GPU。
+
+汤米步行时以青绿色骨架显示，骨骼数据无效时改用简化标记。P 键切换其他行人。工具根据区域编号自动选择本地碰撞模型。已用日版快照测试豪宅、北点商场和马里布俱乐部。遇到墙壁挡住视线时可按 Tab 切换俯视。碰撞模型仅供参考，区域切换期间可能短暂显示室外。
 
 ## 操作方法
 先点击 Road View 窗口，再使用以下快捷键。操作完成后切回游戏，工具会在

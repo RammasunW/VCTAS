@@ -7,7 +7,7 @@ struct Entity{
 static_assert(offsetof(Entity,model)==0x5c);
 struct Frame{
     Entity player{},body{};bool driving=false;
-    DWORD tick=0;V speed{};
+    DWORD area=0,tick=0;V speed{};
     vector<Entity> traffic;
     vector<pair<int,V>> peds;
     aim::Scene skeleton;
@@ -15,6 +15,7 @@ struct Frame{
         DWORD p=0,vehicle=0;BYTE index=0,seated=0;
         if(!read(layout.tick,tick)||!read(layout.playerIndex,index)||index>1||!read(layout.players+index*368,p)||!p||
            !read(p,player)||!player.valid()||!read(p+0x3ac,seated))return false;
+        if(!read(layout.area,area)||area>255)return false;
         driving=seated!=0;body=player;
         if(driving&&(!read(p+0x3a8,vehicle)||!vehicle||!read(vehicle,body)||!body.valid()))return false;
         read((driving?vehicle:p)+0x70,speed);
@@ -28,7 +29,7 @@ struct Frame{
             }
         }
         skeleton.scan(ref(read),layout);
-        DWORD end=0;return read(layout.tick,end)&&end==tick;
+        DWORD end=0,areaEnd=0;return read(layout.area,areaEnd)&&areaEnd==area&&read(layout.tick,end)&&end==tick;
     }
 };
 using Color=unsigned;
@@ -37,7 +38,17 @@ Color blend(Color a,Color b,float f){
     return ((((a&0xff00ff)*(256-t)+(b&0xff00ff)*t)>>8)&0xff00ff)|
         ((((a&0xff00)*(256-t)+(b&0xff00)*t)>>8)&0xff00);
 }
+Color faceColor(Face t,Color tint){
+        auto n=unit(cross(t.b-t.a,t.c-t.a));
+        static constexpr Color palette[]={0x869ca8,0x394e63,0x448577,0x857a6d,0x916d59,0x9aaeb8};
+        Color base=tint?tint:t.mat<6?palette[t.mat]:t.mat==19?0x177497:t.mat==25?0x306355:t.mat==18||t.mat==33?0xe2c797:0x728895;
+        float shade=.57f+.33f*abs(n.z)+.17f*abs(n.x*.8f-n.y*.6f);
+        Color col=blend(0,base,shade);
+    return col;
+}
+#include "gpu.h"
 struct Canvas{
+    Gpu gpu; bool hardware=false; fs::path log;
     int w=960,h=540;float focal=0;
     vector<Color> rgb;vector<float> z;
     V eye,right,up,fwd;
@@ -63,13 +74,10 @@ struct Canvas{
         }
     }
     void draw(Face t,Color tint=0){
+        if(hardware){Gpu::append(gpu.moving,t,faceColor(t,tint));return;}
         V p[3]={cam(t.a),cam(t.b),cam(t.c)};
         if(max({p[0].z,p[1].z,p[2].z})<clip)return;
-        auto n=unit(cross(t.b-t.a,t.c-t.a));
-        static constexpr Color palette[]={0x869ca8,0x394e63,0x448577,0x857a6d,0x916d59,0x9aaeb8};
-        Color base=tint?tint:t.mat<6?palette[t.mat]:t.mat==19?0x177497:t.mat==25?0x306355:t.mat==18||t.mat==33?0xe2c797:0x728895;
-        float shade=.57f+.33f*abs(n.z)+.17f*abs(n.x*.8f-n.y*.6f);
-        Color col=blend(0,base,shade);
+        Color col=faceColor(t,tint);
         if(!tint)col=blend(col,0xa4cbda,clamp((p[0].z+p[1].z+p[2].z-75)/620.f,0.f,.88f));
         V poly[5];int count=0;
         for(int i=0;i<3;i++){
@@ -89,7 +97,24 @@ struct Canvas{
                 if(x>=0&&x<w&&y>=0&&y<h)rgb[y*w+x]=col;
         }
     }
+    void bones(const aim::Target& t,Color color,int thickness,int headRadius){
+            constexpr int edges[][2]={{5,4},{4,3},{3,2},{2,1},{3,31},{31,32},{32,33},{33,34},{3,21},{21,22},{22,23},{23,24},{1,41},{41,42},{42,43},{1,51},{51,52},{52,53}};
+        for(auto& edge:edges)if(t.known[edge[0]]&&t.known[edge[1]])
+            line(t.pose[edge[0]],t.pose[edge[1]],color,thickness);
+        line(t.head,t.head,color,headRadius);
+    }
+    unsigned areaParts=0;
     void render(const World& world,const Frame& frame){
+        hardware=!gpu.failed;
+        try { renderPath(world,frame); }
+        catch(const exception& e){
+            if(!hardware)throw;
+            ofstream(log,ios::app)<<"Software fallback: "<<e.what()<<endl;
+            gpu=Gpu{};gpu.failed=true;hardware=false;
+            renderPath(world,frame);
+        }
+    }
+    void renderPath(const World& world,const Frame& frame){
         V center=frame.body.pos;
         V heading=frame.body.front;heading.z=0;
         if(heading.length()<.01f)heading={0,1,0};
@@ -102,14 +127,27 @@ struct Canvas{
         eye=overhead?center+vertical*(38*zoom):center-heading*(back*zoom)+vertical*(rise*zoom);
         fwd=overhead?V{0,0,-1}:unit(heading-vertical*(flying?.29f:.28f));
         up=cross(right,fwd);focal=w*.69f;
-        rgb.resize(w*h);z.assign(w*h,0);
+        rgb.resize(w*h);if(!hardware){z.assign(w*h,0);
         for(int y=0;y<h;y++)fill_n(rgb.data()+y*w,w,blend(0x548aba,0xd3e9eb,min(1.f,y/(h*.38f))));
-                // Slice away geometry between the third-person camera and the player.
-        clip=max(.25f,cam(center).z-(overhead?2.5f:frame.driving?2.8f:1.45f));
+        }
+        // Slice away geometry between the third-person camera and the player.
+        clip=max(.25f,cam(center).z-(overhead?(frame.area?1.7f:2.5f):frame.driving?2.8f:frame.area?.5f:1.45f));
+        auto camera=[&](float fog){return Gpu::Camera{eye,clip,right,2*focal/w,up,2*focal/h,fwd,fog};};
+        if(hardware)gpu.begin(world,camera(1),w,h);
+        // During transitions the area may change before the player is teleported.
+        unsigned visibleArea=frame.area;
+        if(visibleArea && none_of(world.parts.begin(),world.parts.end(),[&](const Part& part){
+            return part.area==frame.area && (part.center-center).length()<part.radius+35.f;
+        }))visibleArea=0;
+        size_t i=0;areaParts=0;
         for(auto& part:world.parts){
+            size_t index=i++;
+            if(part.area!=visibleArea&&part.area!=13)continue;
             V a=cam(part.center);float r=part.radius;
             if(a.z< -r||a.z>260+r||abs(a.x)>a.z*.73f+1.3f*r||abs(a.y)>a.z*h/(2*focal)+2*r)continue;
-            for(auto& t:part.mesh)draw(t);
+            if(part.area==visibleArea)++areaParts;
+            if(hardware)gpu.ctx->Draw(gpu.starts[index+1]-gpu.starts[index],gpu.starts[index]);
+            else for(auto& t:part.mesh)draw(t);
         }
         clip=.25f;auto vehicle=[&](const Entity& e,Color color){
             auto it=world.cars.find(e.model);
@@ -120,12 +158,14 @@ struct Canvas{
         };
         for(auto& e:frame.traffic)vehicle(e,0xff935c);
         // Keep the player visible against tall collision shells.
-        fill(z.begin(),z.end(),0.f);
+        UINT playerStart=UINT(gpu.moving.size());
+        if(!hardware)fill(z.begin(),z.end(),0.f);
         if(frame.driving)vehicle(frame.body,0x2ae6c2);
-        else{
+        else if(!frame.skeleton.playerPose){
             Mesh m;box(m,{-.25f,-.16f,-.92f},{.25f,.16f,.57f},0);box(m,{-.14f,-.14f,.57f},{.14f,.14f,.88f},0);
             for(auto& t:m)draw({frame.player.transform(t.a),frame.player.transform(t.b),frame.player.transform(t.c),0},0x39edc0);
         }
+        if(hardware)gpu.finish(camera(0),playerStart,rgb);
         V pivot=center+vertical*.4f;
         if(frame.driving){
             const V slip{frame.speed.x,frame.speed.y,0};
@@ -139,9 +179,11 @@ struct Canvas{
             auto it=find_if(list.begin(),list.end(),[&](auto& t){return t.slot==slot;});
             if(it==list.end()){line(pos-vertical*.7f,pos+vertical*.7f,0xa18591);continue;}
             auto& t=*it;Color color=t.candidate?0xffdf55:0xff6992;
-            constexpr int edges[][2]={{5,4},{4,3},{3,2},{2,1},{3,31},{31,32},{32,33},{33,34},{3,21},{21,22},{22,23},{23,24},{1,41},{41,42},{42,43},{1,51},{51,52},{52,53}};
-            for(auto& edge:edges)if(t.known[edge[0]]&&t.known[edge[1]])line(t.pose[edge[0]],t.pose[edge[1]],color,0);
-            line(t.head,t.head,color,t.candidate?4:2);
+            bones(t,color,0,t.candidate?4:2);
+        }
+        if(!frame.driving&&frame.skeleton.playerPose){
+            bones(frame.skeleton.tommy,0x092b38,3,7);
+            bones(frame.skeleton.tommy,0x30ffcc,1,5);
         }
     }
 };
