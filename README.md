@@ -1,31 +1,37 @@
-# Vice City JP Retail TAS
+# Vice City TAS · Windows development preview
 
-**RC1 · Checkpoint loaders.** Select your original JP savestate provider in Settings. The public ZIP uses that provider with disk loads by default. The experimental virtualized loader appears only with a separately authorized, hash-checked `virtualized\savestate.dll` beside the launch script. Select Original to switch back. The modified DLL and its shutdown fix are excluded pending redistribution permission. Back up movies before switching. Keep the same plugins and fade settings. Checkpoint corruption, crashes and replay divergence remain possible. Assisted RNG corrections invalidate strict verification.
+Record and edit inputs against the original **Japanese Capcom 2004 PC executable**. Freeze, step, record at 30 Hz, branch from checkpoints and compare playback against the recorded input, gameplay and RNG data.
 
-Toolchain for tool-assisted speedruns of **Grand Theft Auto: Vice City** on the
-**Capcom 2004 Japanese x86 retail build** — frame control, checkpoint-based
-authoring, and frame-exact verification of long runs.
+[English guide](SHARING.md) · [简体中文](README.zh-CN.md) · [Known issues](docs/RELEASE-KNOWN-ISSUES.md) · [Standalone Road View](https://github.com/RammasunW/VCTAS/tree/codex/road-view)
 
-**RC1.** The dedicated replay build completed the 86,355-frame NoSSU take
-from frame zero in one process with logged RNG corrections. The bundled
-launcher still needs a full live replay test. Native Direct3D 8 is supported,
-and d3d8to9 is optional for D3D9 compatibility or OBS Game Capture testing.
+| Component | JP 2004 | INTL 1.0 |
+|---|---|---|
+| TAS launcher, recording, verification and aim assist | Yes | No |
+| Standalone Road View | Yes | Yes |
 
-[English setup and controls](SHARING.md) · [简体中文说明](README.zh-CN.md) ·
-[Known issues and recovery](docs/RELEASE-KNOWN-ISSUES.md)
+## What to trust
 
-## Status
+Keep an untouched movie and its initial snapshot. Checkpoints speed up editing but repeated restores can stretch meshes, lose textures, stall model loading or damage collision data. The 32-bit process can exhaust address space. Restart and replay from frame zero if a restore looks suspect. Matching hashes do not check every object or rendered pixel.
 
-| Area | State |
-| --- | --- |
-| Frame stepping, freeze/resume, 30 fps continuous recording | Working |
-| Checkpoint save/load, retakes, timeline playback | Working |
-| Movie format, offline inspector/comparer, batched verification | Working |
-| Savestate damage repairs (transmission, streaming, entities, model arrays, collision, path tables) | Partial coverage |
-| Long-run verification | 86,355-frame take completed in the dedicated assisted replay build |
-| Checkpoint cleanliness | Graphics corruption, stalls and crashes can recur after loads |
-| Ped pool / ped instance state | Not covered |
-| HUD message state (e.g. mission banner) | Cosmetic, not part of the gameplay digest |
+A dedicated build completed an 86,355-frame NoSSU movie with logged RNG corrections. That was assisted playback. Strict verification requires zero corrections and matching inputs, gameplay and RNG throughout. A full run with this combined launcher remains unverified.
+
+Use the original JP savestate provider separately. The experimental virtualized DLL is excluded pending redistribution permission. Native Direct3D 8 works without d3d8to9. The optional wrapper can help OBS Game Capture but can change memory pressure. Keep plugins, resolution and fade options consistent between takes.
+
+## Aim Lab and Road View
+
+These experimental tools are in the development source. The v0.1.0-rc.1 download predates them.
+
+**One-frame aim assist (JP only).** Use a windowed game. Freeze during manual recording or after a retake has finished seeking. Hold the sniper scope or first-person rifle view and let the camera settle. Zoom before aiming.
+
+1. Press numpad **/** to show head markers and **\*** to cycle candidates.
+2. Press numpad **+** once to queue the displayed mouse movement. Keep the scope held and press **Page Down** once. Hiding the overlay cancels the queue.
+3. Check the result and fire manually on a later frame. The movie stores the mouse movement. Playback does not search for the target again.
+
+Use stationary targets. Only camera modes 7 and 34 are supported. Unknown sensitivity patches, stale head poses, motion and integer rounding can spoil the result. Each axis is limited to ±1,024 per step. Recalculate after a partial turn. A marker does not guarantee a clear shot.
+
+**Road View.** Enable **Show Road View** in the launcher before starting the game. The launcher remembers the choice and supplies your game folder. The separate window follows the player facing forward even while you look back. Focus it to use **Tab** for overhead/chase, **wheel** for distance, **P** for pedestrians and **T** for always on top. Arrange it before recording, then return focus to the game.
+
+The viewer reads memory and draws an approximation from local collision geometry. Teal marks the player, orange marks traffic and pink shows skeletons. Yellow indicates possible collector riders. Walls may be cut away. Interiors, water and moving objects can be incomplete. Unspawned traffic is invisible. The tick counter can differ from the movie frame.
 
 ## Features
 
@@ -68,13 +74,12 @@ and d3d8to9 is optional for D3D9 compatibility or OBS Game Capture testing.
 From an **x86 Native Tools Command Prompt**:
 
 ```cmd
-call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x86 -vcvars_ver=14.44
 build.cmd
 ```
 
 The build produces `tas-probe.exe`, `tas-jp-probe.dll`, `tas-launcher.exe`,
 `tas-inspect.exe`, `tas-compare.exe` and `tas-extract-trace.exe` under `build`,
-then runs `tas-test.exe` (fixture replays; the reported mismatch at frame 437 is the
+plus RoadView.exe. It runs aim-test.exe and `tas-test.exe` (fixture replays; the reported mismatch at frame 437 is the
 deliberate negative case).
 
 ## Quick start
@@ -101,7 +106,7 @@ Full key list and workflows: [docs/TAS-FRAMEWORK.md](docs/TAS-FRAMEWORK.md).
 ## Repository layout
 
 ```
-tas/
+VCTAS/
   build.cmd                 build entry point
   jp_probe.cpp/.h           injected probe DLL: hooks, capture, checkpoint state
   probe_control.cpp/.h      controller: TAS loop, HUD, timeline, verification
@@ -131,7 +136,7 @@ tas/
 - With `ForceRecreate` the provider recreates graphics objects at new addresses on
   every load, so all repairs are validated structurally before writing; address-only
   restoration is unsafe and is disabled behind a marker.
-- Keep the game window focused: focus loss has been observed to crash inside the
+- Outside background verification, keep the game window focused: focus loss has been observed to crash inside the
   audio and D3D layers.
 
 ## Credits

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -174,6 +174,7 @@ internal sealed class RecordingLauncher : Form
     private readonly NumericUpDown frame = new NumericUpDown();
     private readonly NumericUpDown batch = new NumericUpDown();
     private readonly CheckBox assistedReplay = new CheckBox();
+    private readonly CheckBox roadView = new CheckBox();
     private readonly CheckBox replayPanels = new CheckBox();
     private readonly CheckBox hideFade = new CheckBox();
     private readonly CheckBox lockStepCursor = new CheckBox();
@@ -250,7 +251,7 @@ internal sealed class RecordingLauncher : Form
         var settingsError = ReadInstalls();
         chinese = UsesChinese(installs.Language);
         SuspendLayout();
-        Text = L("Vice City TAS — RC1", "《罪恶都市》TAS — 候选版 1") +
+        Text = L("Vice City TAS — Aim Lab", "《罪恶都市》TAS — 瞄准实验版") +
             (CrossPluginReplay ? L(" — Cross-plugin replay", " — 跨插件回放") :
                 OptionalPatches ? L(" — Experimental", " — 实验版") : "");
         StartPosition = FormStartPosition.CenterScreen;
@@ -482,6 +483,17 @@ internal sealed class RecordingLauncher : Form
             if (e.Button == MouseButtons.Right) ChooseD3D9Folder();
         };
         AddCheckBox(pane, replayPanels, L("Show panels during replay", "回放时显示面板"));
+        AddCheckBox(pane, roadView, L("Show Road View", "显示道路视角（Road View）"));
+        string preference = Path.Combine(build, "road-view.enabled");
+        roadView.Checked = File.Exists(preference);
+        roadView.CheckedChanged += delegate {
+            try {
+                if (roadView.Checked) File.WriteAllText(preference, "1");
+                else if (File.Exists(preference)) File.Delete(preference);
+            } catch (Exception ex) {
+                status.Text = L("Road View preference could not be saved. ", "未能保存道路视角设置。") + ex.Message;
+            }
+        };
         AddCheckBox(pane, hideFade, L("See through fades", "透过淡入淡出显示画面"));
         AddCheckBox(pane, lockStepCursor, L("Lock mouse during frame stepping", "逐帧操作时锁定鼠标"));
         AddCheckBox(pane, diskCheckpointLoads, L("Load checkpoints from disk", "从磁盘读取即时存档"));
@@ -651,7 +663,7 @@ internal sealed class RecordingLauncher : Form
         batch.Enabled = available && action != LaunchMode.Preview;
         mode.Enabled = available;
         hideFade.Enabled = traceMission.Enabled = traceScriptCommands.Enabled = !launching;
-        lockStepCursor.Enabled = !launching;
+        roadView.Enabled = lockStepCursor.Enabled = !launching;
         rename.Enabled = notes.Enabled = folder.Enabled = inspect.Enabled = available;
         d3d9.Visible = action == LaunchMode.Replay || action == LaunchMode.Verify;
         d3d9.Enabled = canLaunch;
@@ -1180,13 +1192,15 @@ internal sealed class RecordingLauncher : Form
         {
             var result = await Task.Run(() => RunLauncher(options));
             lastRun = result.RunDirectory;
+            string gameFolder = options[options.IndexOf("-GameDirectory") + 1];
             if (options.Contains("-FromFrameZero"))
             {
                 int target = Int32.Parse(options[options.IndexOf("-PreviewFrame") + 1], CultureInfo.InvariantCulture);
-                await VerifyInBackground(lastRun, target);
+                await VerifyInBackground(lastRun, target, gameFolder);
                 return;
             }
             status.Text = result.ControlReady ? instructions : L("The controller did not confirm startup. Check the last run folder.", "控制器未确认启动。请查看上次运行文件夹中的日志。");
+            if (result.ControlReady) OpenRoadView(gameFolder);
             if (result.ControlReady && result.SettingsChanged)
                 status.Text = L("Settings differ. ", "游戏设置与录像不同。 ") + status.Text;
             if (result.ControlReady && result.PluginsChanged)
@@ -1214,7 +1228,24 @@ internal sealed class RecordingLauncher : Form
             start.EnvironmentVariables["__COMPAT_LAYER"] = (layers + " HIGHDPIAWARE").Trim();
     }
 
-    private async Task VerifyInBackground(string folder, int target)
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string windowClass, string title);
+
+    private void OpenRoadView(string gameFolder)
+    {
+        if (!roadView.Checked || FindWindow("VCTASRoadView", "Vice City TAS  |  Road View") != IntPtr.Zero) return;
+        try {
+            string viewer = Path.Combine(build, "RoadView.exe");
+            if (!File.Exists(viewer)) throw new FileNotFoundException(viewer);
+            using (Process.Start(new ProcessStartInfo(viewer, Quote(gameFolder) + " --panel") {
+                UseShellExecute = false, WorkingDirectory = build
+            })) { }
+        } catch (Exception ex) {
+            status.Text = L("Road View unavailable. ", "无法启动道路视角。") + ex.Message + " " + status.Text;
+        }
+    }
+
+    private async Task VerifyInBackground(string folder, int target, string gameFolder)
     {
         string script = Path.GetFullPath(Path.Combine(build, "..", "verify-recovery.ps1"));
         var args = new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-File", script,
@@ -1232,8 +1263,10 @@ internal sealed class RecordingLauncher : Form
             string line;
             while ((line = await process.StandardOutput.ReadLineAsync()) != null)
             {
-                if (line.StartsWith("Background verification ready"))
+                if (line.StartsWith("Background verification ready")) {
+                    OpenRoadView(gameFolder);
                     status.Text = L("Verifying in background. You can switch apps now.", "后台校验已就绪，可以切换窗口。");
+                }
                 if (line.StartsWith("movie batch verification"))
                     status.Text = L("Background check. ", "后台校验中。") + line;
             }

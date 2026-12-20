@@ -23,6 +23,12 @@ cl /nologo /std:c++20 /utf-8 /EHsc /W4 /WX ..\probe_run.cpp ..\probe_control.cpp
 if errorlevel 1 goto fail
 "%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /warnaserror /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /win32manifest:..\recording_launcher.manifest /out:tas-launcher.exe ..\recording_launcher.cs
 if errorlevel 1 goto fail
+cl /nologo /std:c++20 /utf-8 /O2 /EHsc /W3 ..\road-view\viewer.cpp user32.lib gdi32.lib shell32.lib /Fe:RoadView.exe /link /SUBSYSTEM:WINDOWS /STACK:4194304
+if errorlevel 1 goto fail
+cl /nologo /std:c++20 /utf-8 /EHsc /W4 /WX ..\aim_test.cpp user32.lib gdi32.lib /Fe:aim-test.exe
+if errorlevel 1 goto fail
+aim-test.exe
+if errorlevel 1 goto fail
 copy /y ..\recording_launcher.config tas-launcher.exe.config >nul
 if errorlevel 1 goto fail
 tas-test.exe

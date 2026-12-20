@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $OpeningReference,
     [switch] $ExperimentalOptionalPatches,
@@ -58,6 +58,8 @@ $paths = [ordered]@{
     'seek-jp.ps1' = 'seek-jp.ps1'
     'build/tas-launcher.exe' = 'build\tas-launcher.exe'
     'build/tas-launcher.exe.config' = 'build\tas-launcher.exe.config'
+    'build/RoadView.exe' = 'build\RoadView.exe'
+    'docs/LIMITATIONS.md' = 'docs/LIMITATIONS.md'
     'build/tas-probe.exe' = 'build\tas-probe.exe'
     'build/tas-jp-probe.dll' = 'build\tas-jp-probe.dll'
     'build/tas-inspect.exe' = 'build\tas-inspect.exe'

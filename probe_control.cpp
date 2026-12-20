@@ -1,4 +1,5 @@
 #include "probe_control.h"
+#include "aim_overlay.h"
 #include "control_hud.h"
 #include "jp_input_display.h"
 #include "jp_movie_file.h"
@@ -2477,6 +2478,7 @@ bool RegisterMouseKeys() {
 }
 
 void UnregisterFrameKeys() {
+    for(int id=17;id<=19;++id) UnregisterHotKey(nullptr,id);
     for (const auto& hotkey : frameKeys)
         UnregisterHotKey(nullptr, hotkey.id);
     UnregisterHotKey(nullptr, mouseModeKey);
@@ -2490,6 +2492,14 @@ void UnregisterFrameKeys() {
 
 void RegisterFrameKeys(bool recordManual, bool repeatStep, bool& canToggleMouse, bool& canRecordContinuously,
                        bool& canToggleCursorLock) {
+    if(recordManual){
+        if(!RegisterHotKey(nullptr,17,MOD_NOREPEAT,VK_DIVIDE)||
+           !RegisterHotKey(nullptr,18,MOD_NOREPEAT,VK_MULTIPLY)||
+           !RegisterHotKey(nullptr,19,MOD_NOREPEAT,VK_ADD)){
+            for(int id=17;id<=19;++id) UnregisterHotKey(nullptr,id);
+            Note("Aim keys unavailable.");
+        }
+    }
     canToggleMouse = false;
     canRecordContinuously = false;
     canToggleCursorLock = false;
@@ -2916,7 +2926,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         gamePid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, gamePid) : nullptr,
         CloseHandle);
     const std::unique_ptr<void, decltype(&CloseHandle)> memoryProcess(
-        gamePid ? OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, gamePid) : nullptr, CloseHandle);
+        gamePid ? OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, gamePid) : nullptr, CloseHandle);
     ULONGLONG nextMemorySample = 0;
     LONG freeMB = 0, totalMB = 0;
     const std::filesystem::path log(providerLog);
@@ -3540,6 +3550,8 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         armPlayback(start, static_cast<DWORD>(count));
         return true;
     };
+    aim::Overlay sight;
+    std::optional<LONG> aimed;
     int mouseX = 0, mouseY = 0;
     std::optional<ControlHud> hud;
     std::optional<TimelineWindow> timelineWindow;
@@ -3574,7 +3586,8 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             if (continuous) {
                 report.controlMouse = {};
             } else {
-                report.controlMouse = {mouseX, mouseY, queuedMouse};
+                report.controlMouse = {mouseX, mouseY, queuedMouse || aimed==from.cursor};
+                aimed.reset();
                 mouseX = mouseY = 0;
             }
         }
@@ -3912,6 +3925,15 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             std::fflush(stdout);
         }
         const auto boundary = Parked(report);
+        const bool aimReady=recordManual && !unattended && focused && boundary && !continuous &&
+            !movie && !review && !timelineOperation && !boundary->retailPlaying && pending==None &&
+            !jp::Read(report.controlRestorePending);
+        if(aimReady){
+            sight.update(window,memoryProcess.get(),boundary->cursor,0,mouseX,mouseY);
+        }else sight.hide();
+        if(aimed && (!aimReady || *aimed!=boundary->cursor)){
+            aimed.reset();mouseX=mouseY=0;
+        }
         const auto interruptions = jp::Read(report.controlInterrupted);
         const auto clockRejected = jp::Read(report.clockRejected);
         const auto keyboardOverflow = jp::Read(report.controlKeyOverflow);
@@ -5096,6 +5118,15 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 ((GetAsyncKeyState(VK_CONTROL) & 0x8000) || (GetAsyncKeyState(VK_MENU) & 0x8000) ||
                  (GetAsyncKeyState(VK_SHIFT) & 0x8000)))
                 continue;
+            if(action>=17 && action<=19){
+                if(aimReady && pending==None){
+                    if(aimed){aimed.reset();mouseX=mouseY=0;}
+                    if(sight.update(window,memoryProcess.get(),boundary->cursor,int(action),mouseX,mouseY))
+                        aimed=boundary->cursor;
+                }
+                continue;
+            }
+            if(aimed && action!=2){aimed.reset();mouseX=mouseY=0;sight.last=-1;}
             if (action == timelineKey) {
                 showDesktopTools = !showDesktopTools;
                 continue;
@@ -5578,7 +5609,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 frame = timing->frame;
             }
             const ControlHudState hudState{phase, frame,
-                mouseX, mouseY, queuedMouse && !continuous, canToggleMouse, canRewind,
+                mouseX, mouseY, (queuedMouse || aimed.has_value()) && !continuous, canToggleMouse, canRewind,
                 timelineWindow && !playingMovie ? std::nullopt : hudInput, seekFrame, canRecordContinuously, canToggleCursorLock,
                 {selectedSlot, slotHasFile, armedSlot, frames[selectedSlot - 1]}, timing};
             const DpiContext panelDpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

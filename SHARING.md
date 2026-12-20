@@ -1,6 +1,6 @@
 # Vice City TAS for Japanese PC retail
 
-**RC1 · Checkpoint loaders.** Select your original JP savestate provider in Settings. The public ZIP uses that provider with disk loads by default. The experimental virtualized loader appears only with a separately authorized, hash-checked `virtualized\savestate.dll` beside the launch script. Select Original to switch back. The modified DLL and its shutdown fix are excluded pending redistribution permission. Back up movies before switching. Keep the same plugins and fade settings. Checkpoint corruption, crashes and replay divergence remain possible. Assisted RNG corrections invalidate strict verification.
+**Checkpoint loaders.** Select your original JP savestate provider in Settings. The public ZIP uses that provider with disk loads by default. The experimental virtualized loader appears only with a separately authorized, hash-checked `virtualized\savestate.dll` beside the launch script. Select Original to switch back. The modified DLL and its shutdown fix are excluded pending redistribution permission. Back up movies before switching. Keep the same plugins and fade settings. Checkpoint corruption, crashes and replay divergence remain possible. Assisted RNG corrections invalidate strict verification.
 
 [简体中文使用说明](README.zh-CN.md)
 
@@ -21,6 +21,22 @@ The tested JP `gta-vc.exe` SHA-256 is `D3415027499D15589A33FEF4ACDE90B940D17FD6D
 | --- | --- |
 | `GTAVC-Savestates.exe` | `4D9FC44AF857E34D1659C25C23A9DD564AE8A725F820CE8116640A64BDAE6806` |
 | `savestate.dll` | `99B6C0EDD7F50B5D03C86C359A0884D24362E8854D6219F0492A934F8CB3E8E3` |
+
+## Aim Lab and Road View
+
+These experimental tools are in the development source. The v0.1.0-rc.1 download predates them.
+
+**One-frame aim assist (JP only).** Use a windowed game. Freeze during manual recording or after a retake has finished seeking. Hold the sniper scope or first-person rifle view and let the camera settle. Zoom before aiming.
+
+1. Press numpad **/** to show head markers and **\*** to cycle candidates.
+2. Press numpad **+** once to queue the displayed mouse movement. Keep the scope held and press **Page Down** once. Hiding the overlay cancels the queue.
+3. Check the result and fire manually on a later frame. The movie stores the mouse movement. Playback does not search for the target again.
+
+Use stationary targets. Only camera modes 7 and 34 are supported. Unknown sensitivity patches, stale head poses, motion and integer rounding can spoil the result. Each axis is limited to ±1,024 per step. Recalculate after a partial turn. A marker does not guarantee a clear shot.
+
+**Road View.** Enable **Show Road View** in the launcher before starting the game. The launcher remembers the choice and supplies your game folder. The separate window follows the player facing forward even while you look back. Focus it to use **Tab** for overhead/chase, **wheel** for distance, **P** for pedestrians and **T** for always on top. Arrange it before recording, then return focus to the game.
+
+The viewer reads memory and draws an approximation from local collision geometry. Teal marks the player, orange marks traffic and pink shows skeletons. Yellow indicates possible collector riders. Walls may be cut away. Interiors, water and moving objects can be incomplete. Unspawned traffic is invisible. The tick counter can differ from the movie frame.
 
 ## Game window
 
