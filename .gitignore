@@ -1,0 +1,7 @@
+*.exe
+*.obj
+*.log
+*.settings
+*.bmp
+GameFolder.txt
+results.txt
