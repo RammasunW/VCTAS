@@ -184,6 +184,7 @@ internal sealed class RecordingLauncher : Form
     private readonly CheckBox traceMission = new CheckBox();
     private readonly CheckBox traceScriptCommands = new CheckBox();
     private readonly CheckBox allowSettings = new CheckBox();
+    private readonly CheckBox expanded = new CheckBox();
     private readonly CheckBox d3d9 = new CheckBox();
     private readonly CheckBox allowPlugins = new CheckBox();
     private readonly CheckBox dialogue = new CheckBox();
@@ -478,6 +479,11 @@ internal sealed class RecordingLauncher : Form
         AddCheckBox(pane, allowSettings, L("Allow changed game settings", "允许游戏设置不同"));
         AddCheckBox(pane, assistedReplay, L("Use recording RNG recovery", "使用录像的随机数恢复"));
         AddCheckBox(pane, d3d9, L("Use d3d8to9 (OBS)", "使用 d3d8to9（OBS）"));
+        AddCheckBox(pane, expanded, L("Expanded address space (LAA)", "扩展地址空间（LAA）"));
+        expanded.CheckedChanged += delegate { UpdateActions(); };
+        expanded.MouseUp += delegate(object sender, MouseEventArgs e) {
+            if (e.Button == MouseButtons.Right) ExpandedFolder(true);
+        };
         d3d9.CheckedChanged += delegate { UpdateActions(); };
         d3d9.MouseUp += delegate(object sender, MouseEventArgs e) {
             if (e.Button == MouseButtons.Right) ChooseD3D9Folder();
@@ -667,6 +673,8 @@ internal sealed class RecordingLauncher : Form
         rename.Enabled = notes.Enabled = folder.Enabled = inspect.Enabled = available;
         d3d9.Visible = action == LaunchMode.Replay || action == LaunchMode.Verify;
         d3d9.Enabled = canLaunch;
+        expanded.Visible = action == LaunchMode.Verify;
+        expanded.Enabled = canLaunch && Environment.Is64BitOperatingSystem;
         bool useWrapper = d3d9.Checked && (action == LaunchMode.Replay || action == LaunchMode.Verify);
         allowSettings.Enabled = available && !useWrapper;
         allowPlugins.Visible = CrossPluginReplay && (action == LaunchMode.Replay || action == LaunchMode.Verify);
@@ -1003,6 +1011,30 @@ internal sealed class RecordingLauncher : Form
         return ChooseD3D9Folder();
     }
 
+    private string ExpandedFolder(bool choose)
+    {
+        bool wrapper = d3d9.Checked;
+        string preference = Path.Combine(build, wrapper ? "launcher-laa-d3d9.txt" : "launcher-laa-native.txt");
+        try {
+            string folder = !choose && File.Exists(preference) ? File.ReadAllText(preference).Trim() : null;
+            if (folder == null || !File.Exists(Path.Combine(folder, "gta-vc.exe"))) {
+                using (var picker = new FolderBrowserDialog {
+                    Description = L("Choose a separate JP LAA game folder", "请选择单独的日版 LAA 游戏目录") +
+                        (wrapper ? " (d3d8to9)" : " (D3D8)"), ShowNewFolderButton = false }) {
+                    if (picker.ShowDialog(this) != DialogResult.OK) return null;
+                    folder = picker.SelectedPath;
+                }
+            }
+            if (!File.Exists(Path.Combine(folder, "gta-vc.exe")) ||
+                File.Exists(Path.Combine(folder, "d3d8.dll")) != wrapper) {
+                ShowProblem(L("Check the LAA folder and d3d8to9 option.", "请检查 LAA 目录和 d3d8to9 选项。"));
+                return null;
+            }
+            File.WriteAllText(preference, folder);
+            return folder;
+        } catch (Exception ex) { ShowProblem(ex.Message); return null; }
+    }
+
     private void StartSelected()
     {
         if (!launch.Enabled || selected == null)
@@ -1024,15 +1056,22 @@ internal sealed class RecordingLauncher : Form
         int length = action == LaunchMode.Replay ? selected.Frames : (int)frame.Value;
         if (action != LaunchMode.Preview && (action == LaunchMode.Verify || length > 1000 || batch.Value < 1000))
             args.AddRange(new[] { "-BatchFrames", ((int)batch.Value).ToString(CultureInfo.InvariantCulture) });
+        bool useExpanded = action == LaunchMode.Verify && expanded.Checked;
+        if (useExpanded) args.Add("-ExpandedAddressSpace");
         if (d3d9.Checked && (action == LaunchMode.Replay || action == LaunchMode.Verify))
         {
-            var folder = ResolveD3D9Folder();
+            var folder = useExpanded ? ExpandedFolder(false) : ResolveD3D9Folder();
             if (folder == null) return;
             args.AddRange(new[] { "-GameDirectory", folder, "-AllowUserSettingsChange" });
             if (CrossPluginReplay) args.Add("-AllowPluginChanges");
         }
         else
         {
+            if (useExpanded) {
+                var folder = ExpandedFolder(false);
+                if (folder == null) return;
+                args.AddRange(new[] { "-GameDirectory", folder });
+            }
             if (allowSettings.Checked)
                 args.Add("-AllowUserSettingsChange");
             if (CrossPluginReplay && (action == LaunchMode.Replay || action == LaunchMode.Verify) && allowPlugins.Checked)

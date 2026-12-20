@@ -50,7 +50,7 @@ void paint(HDC dc,RECT rc){
         StretchDIBits(mem,0,line,w,h-line*2,0,0,canvas.w,canvas.h,canvas.rgb.data(),&b,DIB_RGB_COLORS,SRCCOPY);
         auto p=frame.body.pos;wchar_t buf[192];
         auto name=frame.driving?world.names[frame.body.model]:string("on foot");
-        swprintf_s(buf,L"%hs    %.1f m/s     XYZ   %.1f   %.1f   %.1f     tick %lu",name.c_str(),frame.speed.length()*50,p.x,p.y,p.z,frame.tick);
+        swprintf_s(buf,L"%hs    %.1f m/s     XYZ   %.1f   %.1f   %.1f     tick %lu   area %lu",name.c_str(),frame.speed.length()*50,p.x,p.y,p.z,frame.tick,frame.area);
         text(line*7,6,buf,white);
         if(canvas.outline)for(auto& t:frame.skeleton.list)if(t.candidate){
             V loc=canvas.cam(t.head);if(loc.z<=.25f)continue;
@@ -58,7 +58,7 @@ void paint(HDC dc,RECT rc){
             if(y>line&&y<h-line)text(x+(t.model==109?6:-37),y-16,L"#"+to_wstring(t.slot),RGB(255,230,73));
         }
     }else text(24,h/2,status,white);
-    text(14,h-line+5,L"Tab  Camera      P  Peds      Wheel  Distance      T  Pin      "+wstring(preview?L"SNAPSHOT":L"READ ONLY"),white);
+    text(14,h-line+5,L"Tab  Camera      P  Peds      Wheel  Distance      T  Pin      "+wstring(preview?L"SNAPSHOT":(canvas.hardware?L"D3D11  /  READ ONLY":L"CPU  /  READ ONLY")),white);
     BitBlt(dc,0,0,w,h,mem,0,0,SRCCOPY);SelectObject(mem,old);DeleteObject(font);SelectObject(mem,saved);DeleteObject(bmp);DeleteDC(mem);
 }
 LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
@@ -77,7 +77,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
             static unsigned samples=0;
             if(!valid||++samples%60==0){
                 ofstream log(config.parent_path()/L"RoadView.log",ios::app);
-                log<<(live.layout==&intlLayout?"INTL 1.0 ":"JP 2004 ")<<"samples "<<samples<<" tick "<<frame.tick<<" camera "<<frame.skeleton.cam.mode<<" body "<<frame.body.model<<" traffic "<<frame.traffic.size()<<" peds "<<frame.peds.size()<<" skeletons "<<frame.skeleton.list.size()<<" viewer only\n";
+                log<<(live.layout==&intlLayout?"INTL 1.0 ":"JP 2004 ")<<"samples "<<samples<<" tick "<<frame.tick<<" camera "<<frame.skeleton.cam.mode<<" body "<<frame.body.model<<" traffic "<<frame.traffic.size()<<" peds "<<frame.peds.size()<<" skeletons "<<frame.skeleton.list.size()<<" area "<<frame.area<<" playerPose "<<frame.skeleton.playerPose<<" viewer only\n";
             }
             valid=true;dirty=true;refresh=now+350;}
         else if(valid&&now<refresh+450)return 0;
@@ -119,6 +119,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int){
 
         wchar_t self[MAX_PATH]{};GetModuleFileNameW(nullptr,self,MAX_PATH);
         config=fs::path(self).parent_path()/L"RoadView.settings";
+        canvas.log=config.parent_path()/L"Renderer.log";
+        wchar_t backend[16]{};GetEnvironmentVariableW(L"ROADVIEW_CPU",backend,16);canvas.gpu.failed=wstring(backend)==L"cpu" || fs::exists(config.parent_path()/L"software.flag");
         wstring path;wifstream paths(config.parent_path()/L"GameFolder.txt");getline(paths,path);
         auto game=n>1?fs::path(argv[1]):fs::path(path);
         if(game.empty())throw runtime_error("Set GameFolder.txt to your local Vice City game folder.");
@@ -129,12 +131,19 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int){
         }
         if(batch){
             canvas.overhead=n>=5;
-            auto start=chrono::steady_clock::now();canvas.render(world,frame);
-            auto ms=chrono::duration<double,milli>(chrono::steady_clock::now()-start).count();
+            canvas.render(world,frame);
+            int runs=GetEnvironmentVariableW(L"ROADVIEW_BENCH",nullptr,0)?90:1;auto start=chrono::steady_clock::now();
+            FILETIME a,endTime,k,u;GetProcessTimes(GetCurrentProcess(),&a,&endTime,&k,&u);
+            auto ticks=[&](){return (ULONGLONG(k.dwHighDateTime+u.dwHighDateTime)<<32)+k.dwLowDateTime+ULONGLONG(u.dwLowDateTime);};
+            auto previous=ticks();
+            for(int i=0;i<runs;i++)canvas.render(world,frame);
+            GetProcessTimes(GetCurrentProcess(),&a,&endTime,&k,&u);
+            ofstream("results.txt",ios::app)<<(canvas.hardware?"D3D11":"CPU")<<" cpuMs="<<(ticks()-previous)/(runs*10000.0)<<" ";
+            auto ms=chrono::duration<double,milli>(chrono::steady_clock::now()-start).count()/runs;
             auto b=bmi();unsigned bytes=canvas.w*canvas.h*4;
             BITMAPFILEHEADER head{0x4d42,54+bytes,0,0,54};
             ofstream out(argv[3],ios::binary);out.write((char*)&head,14);out.write((char*)&b,40);out.write((char*)canvas.rgb.data(),bytes);
-            ofstream("results.txt",ios::app)<<world.parts.size()<<" instances "<<world.tris<<" faces "<<world.cars.size()<<" models, tick "<<frame.tick<<" player "<<frame.body.model<<" traffic "<<frame.traffic.size()<<" peds "<<frame.peds.size()<<" skeletons "<<frame.skeleton.list.size()<<" render "<<ms<<" ms\n";
+            ofstream("results.txt",ios::app)<<world.parts.size()<<" instances "<<world.tris<<" faces "<<world.cars.size()<<" models, tick "<<frame.tick<<" player "<<frame.body.model<<" traffic "<<frame.traffic.size()<<" peds "<<frame.peds.size()<<" skeletons "<<frame.skeleton.list.size()<<" area "<<frame.area<<" areaParts "<<canvas.areaParts<<" playerPose "<<frame.skeleton.playerPose<<" render "<<ms<<" ms\n";
             return out?0:2;
         }
         WNDCLASSW wc{};wc.hInstance=instance;wc.lpszClassName=L"VCTASRoadView";wc.lpfnWndProc=proc;wc.hCursor=LoadCursor(nullptr,IDC_ARROW);

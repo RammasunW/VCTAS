@@ -49,6 +49,7 @@ $paths = [ordered]@{
     'docs/RELEASE-KNOWN-ISSUES.md' = 'docs/RELEASE-KNOWN-ISSUES.md'
     'docs/RELEASE-KNOWN-ISSUES.zh-CN.md' = 'docs/RELEASE-KNOWN-ISSUES.zh-CN.md'
     'docs/AI-TROUBLESHOOTING.md' = 'docs/AI-TROUBLESHOOTING.md'
+    'prepare-laa.ps1' = 'prepare-laa.ps1'
     'launch-jp.ps1' = 'launch-jp.ps1'
     'verify-recovery.ps1' = 'verify-recovery.ps1'
     'verification-helpers.ps1' = 'verification-helpers.ps1'

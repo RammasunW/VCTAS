@@ -6,8 +6,7 @@ in the game and the viewer still faces forward. During a fixed-camera scene,
 it follows the player's current position, even if the game later moves him.
 
 ## QUICK START
-1. Run build.cmd in a Visual Studio x86 Native Tools prompt with C++20 and Windows SDK installed. Copy GameFolder.example.txt to GameFolder.txt. No installation, TAS launcher,
-   savestate mod or extra plugin is required. You need your own PC game files.
+1. Extract the entire ZIP to a writable folder. If building from source, run build.cmd in a Visual Studio x86 Native Tools prompt with C++20 and the Windows SDK, then copy GameFolder.example.txt to GameFolder.txt. Supply your own game files. No TAS or savestate provider is required.
 2. Open GameFolder.txt in Notepad. Replace the example with the full path to
    the folder containing gta-vc.exe, data and models. Use one line, no quotes
    and no executable filename. Save the file. Example
@@ -18,6 +17,12 @@ it follows the player's current position, even if the game later moves him.
 4. Start the game normally and enter gameplay. Starting the game first is
    also fine. Run only one copy of gta-vc.exe. The viewer detects JP 2004
    and INTL 1.0 automatically. Other releases are unsupported.
+
+### GPU and interior views
+
+Road View uses its own Direct3D 11 device independently of the game's D3D8 or D3D9 setting. The footer shows D3D11 or CPU. On failure it falls back to software and writes Renderer.log. Create an empty software.flag next to RoadView.exe before starting to force software rendering. Remove it to retry the GPU.
+
+Tommy appears as a teal skeleton on foot when bone data is valid, otherwise as a simple marker. P toggles other pedestrians. The area number selects local collision geometry automatically. The mansion, North Point Mall and Malibu Club were checked on JP snapshots. Use Tab for overhead view if a wall blocks the camera. Geometry is approximate and transitions can briefly show the exterior.
 
 ## CONTROLS
 Click the viewer before using these controls. Return focus to Vice City to

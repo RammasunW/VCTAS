@@ -13,6 +13,7 @@ param(
     [switch] $PrepareOnly,
     [switch] $ShowReplayPanels,
     [switch] $AssistedReplay,
+    [switch] $ExpandedAddressSpace,
     [switch] $FromFrameZero,
     [switch] $ResultJson,
     [switch] $CheckpointRng,
@@ -399,7 +400,15 @@ if ($Control) {
 }
 $game = (Resolve-Path -LiteralPath (Join-Path $GameDirectory 'gta-vc.exe')).ProviderPath
 $fingerprint = & (Join-Path $PSScriptRoot 'inspect-exe.ps1') -Path $game
-if ($fingerprint.Target -ne 'JP Capcom 2004 reference image') {
+$laaTest = $fingerprint.SHA256 -eq '969114CCD4BF08D23E1D45608F4AA12ED850C450D55754B8F6E986F48924B122'
+$baseImage = 'D3415027499D15589A33FEF4ACDE90B940D17FD6D47A5B617D791CC361E5AAF8'
+if ($laaTest -ne [bool]$ExpandedAddressSpace) {
+    throw 'Choose the separate LAA-enabled JP copy only with Expanded address space enabled.'
+}
+if ($laaTest -and (![Environment]::Is64BitOperatingSystem -or !$backgroundStage -or $sourceManifest.GameFiles.'gta-vc.exe' -ne $baseImage)) {
+    throw 'LAA test is for frame-zero verification of JP retail movies only.'
+}
+if (!$laaTest -and $fingerprint.Target -ne 'JP Capcom 2004 reference image') {
     throw "Unsupported executable: $game ($($fingerprint.SHA256))"
 }
 $gameRoot = Split-Path -LiteralPath $game
@@ -650,6 +659,11 @@ if ($sourceRun) {
     foreach ($category in 'GameFiles', 'SavestateFiles') {
         foreach ($entry in $manifest[$category].GetEnumerator()) {
             if ($AllowPluginChanges -and $category -eq 'GameFiles' -and $entry.Key -in $patchDifferences) { continue }
+            if ($laaTest -and $category -eq 'GameFiles' -and $entry.Key -eq 'gta-vc.exe' -and $entry.Value -eq $fingerprint.SHA256) {
+                $manifest.ExperimentalLargeAddressAware = $true
+                $manifest.OriginalMovieImage = $baseImage
+                continue
+            }
             $sourceProperty = $sourceManifest.$category.PSObject.Properties[$entry.Key]
             if ($category -eq 'SavestateFiles' -and $entry.Key -eq 'savestate.dll' -and $sourceProperty -and
                 $sourceProperty.Value -ne $entry.Value -and
@@ -873,7 +887,8 @@ if ($RecordMovie -or $replayMovie -or $openingRetake) {
         [IO.File]::WriteAllText($configurationPath, ($configuration | ConvertTo-Json -Compress -Depth 4), $encoding)
     }
     $configurationHash = (Get-FileHash -LiteralPath $configurationPath).Hash
-    $settings = 'VCTASJP1 {0} {1}' -f $fingerprint.SHA256, $configurationHash
+    $movieImage = if ($laaTest) { $baseImage } else { $fingerprint.SHA256 }
+    $settings = 'VCTASJP1 {0} {1}' -f $movieImage, $configurationHash
     Set-Content -LiteralPath (Join-Path $runDirectory 'movie-settings.v1') -Value $settings -Encoding Ascii
     $manifest.MovieConfigurationSHA256 = $configurationHash
 }
@@ -904,6 +919,15 @@ if ($NoDonorRestore) {
 if ($TraceScriptCommands) {
     $manifest.TraceScriptCommands = $true
     Set-Content -LiteralPath (Join-Path $runDirectory 'trace-script-commands.v1') -Value 'VCTASJP-SCRIPT-COMMANDS1' -Encoding Ascii
+}
+# Preserve the movie's render work when showing the original fade overlay.
+$recordedPreview = $Movie -and !$Draft -and $sourceRun -and (
+    $sourceManifest.PreviewWithoutFade -or $sourceManifest.PreserveFadeRender -or
+    (Test-Path -LiteralPath (Join-Path $sourceRun 'preview-without-fade.v1') -PathType Leaf) -or
+    (Test-Path -LiteralPath (Join-Path $sourceRun 'preserve-fade-render.v1') -PathType Leaf))
+if ($recordedPreview -and !$PreviewWithoutFade) {
+    $manifest.PreserveFadeRender = $true
+    Set-Content -LiteralPath (Join-Path $runDirectory 'preserve-fade-render.v1') -Value 'VCTASJP-FADE-OVERLAY1' -Encoding Ascii
 }
 if ($PreviewWithoutFade) {
     $manifest.PreviewWithoutFade = $true

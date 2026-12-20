@@ -2978,7 +2978,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     bool traceRngMismatch = false;
     bool retake = false;
     bool missionTrace = false;
-    bool previewWithoutFade = false;
+    bool previewWithoutFade = false, preserveFade = false;
     unsigned rngTraceFrame = 0;
     unsigned streamingIoLimit = 0;
     unsigned clockPreviewFrame = 0;
@@ -3133,6 +3133,16 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 throw std::runtime_error("The motion blur diagnostic requires a timed movie preview.");
         }
         previewWithoutFade = std::filesystem::exists(fadePreviewPath);
+        const auto preservePath = directory / L"preserve-fade-render.v1";
+        preserveFade = std::filesystem::exists(preservePath);
+        if (preserveFade) {
+            std::ifstream settings(preservePath);
+            std::string token, extra;
+            if (!movie || draft || previewWithoutFade || !(settings >> token) ||
+                token != "VCTASJP-FADE-OVERLAY1" || settings >> extra || settings.bad())
+                throw std::runtime_error("Invalid recorded fade mode.");
+            Note("Fade mode: recorded preview rendering with retail overlay.");
+        }
         if (previewWithoutFade) {
             std::ifstream options(fadePreviewPath);
             std::string token, extra;
@@ -3284,7 +3294,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     InterlockedExchange(&report.controlRecordKeys, 0);
     InterlockedExchange(&report.controlKeyOverflow, 0);
     report.controlTraceRng = false;
-    InterlockedExchange(&report.previewWithoutFade, previewWithoutFade ? 1 : 0);
+    InterlockedExchange(&report.previewWithoutFade, preserveFade ? 2 : previewWithoutFade ? 1 : 0);
     InterlockedExchange(&report.commandDeadline, static_cast<LONG>(GetTickCount() + 2000));
     InterlockedExchange(&report.controlActive, 1);
     if (startFrozen)

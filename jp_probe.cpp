@@ -2250,7 +2250,8 @@ int __fastcall PreviewFadeStatus(void* camera, void*) {
 void __cdecl PreviewFadeRectangle(const void* rectangle, const std::array<BYTE, 4>* colour) {
     const auto draw = reinterpret_cast<void (__cdecl*)(const void*, const std::array<BYTE, 4>*)>(
         renderFadeRectangle.target);
-    if (!previewFadeThisFrame || !ReadGlobal<BYTE>(0xA0DB26) || ReadGlobal<BYTE>(0x7E1704)) {
+    // Mode 2 keeps all preview render work, including RNG isolation, but passes the retail colour unchanged.
+    if (jp::Read(report->previewWithoutFade) == 2 || !previewFadeThisFrame || !ReadGlobal<BYTE>(0xA0DB26) || ReadGlobal<BYTE>(0x7E1704)) {
         draw(rectangle, colour);
         return;
     }

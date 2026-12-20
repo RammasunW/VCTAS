@@ -63,9 +63,10 @@ struct View {
 struct Scene {
     View cam{};
     std::vector<Target> list;
+    Target tommy{};bool playerPose=false;
     int stale{};
     template<class Read> bool scan(Read read,const Layout& layout){
-        list.clear();stale=0;
+        list.clear();stale=0;playerPose=false;
         BYTE active=0,playerIndex=0;
         DWORD pool=0,header[3]{},player=0,plugin=0;
         BYTE flags[140]{};
@@ -80,10 +81,10 @@ struct Scene {
            v.sx=v.sy=0; // Viewer only needs pose data, never aim input.
         for(int i=0;i<140;i++){
             const DWORD p=header[0]+i*0x6d8;
-            if((flags[i]&128)||player==p)continue;
+            if(flags[i]&128)continue;
             Target t{};float hp=0;WORD model=0;
             if(!read(p+0x354,hp)||!(hp>0&&hp<1e6f)||!read(p+92,model)||!read(p+52,t.root)||
-               !t.root.valid()||(t.root-v.eye).length()>600)continue;
+               !t.root.valid()||(p!=player&&(t.root-v.eye).length()>600))continue;
             t.id=(DWORD(model)<<16)|(i<<8)|flags[i]; t.slot=i;t.model=model;
             DWORD cl=0,link=0,h=0,frame=0,tag=0,bones[5]{};
             // CPedIK head slot 2 -> HAnim node ID, not matrix index.
@@ -106,6 +107,12 @@ struct Scene {
                 auto xyz=transforms.data()+16*k+12;
                 t.pose[id]={xyz[0],xyz[1],xyz[2]};
                 t.known[id]=(t.pose[id]-t.root).length()<2.5f;
+            }
+            if(p==player){
+                if(t.known[5]&&t.known[3]&&t.known[1]&&(t.pose[5]-t.pose[1]).length()>.12f){
+                    tommy=t;playerPose=true;
+                }
+                continue;
             }
             v.project(t);list.push_back(t);
         }

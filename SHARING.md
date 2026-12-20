@@ -22,9 +22,37 @@ The tested JP `gta-vc.exe` SHA-256 is `D3415027499D15589A33FEF4ACDE90B940D17FD6D
 | `GTAVC-Savestates.exe` | `4D9FC44AF857E34D1659C25C23A9DD564AE8A725F820CE8116640A64BDAE6806` |
 | `savestate.dll` | `99B6C0EDD7F50B5D03C86C359A0884D24362E8854D6219F0492A934F8CB3E8E3` |
 
+## RC2 · Replay with original fades
+
+1. Add the exported run folder and select the take. Choose **Verify in background** first, then set **Frame** to the last frame. Changing modes resets the target to 300 or less.
+2. Clear **See through fades** for the original overlay. For a movie recorded with the preview, RC2 keeps the extra rendering and isolated draw RNG while displaying the retail fade. Keep the run manifest and fade marker files with the movie. A legacy export missing both may replay differently. Turning the preview on for a movie recorded without it can still change results.
+3. Keep **Use recording RNG recovery** off for strict checks. For assisted playback, enable it and keep the matching recovery profile beside the movie. Check the control log for RECOVERY lines and the final frame count.
+4. Use windowed mode. Launch and keep focus until the launcher says you can switch apps. Keep the recording resolution. Background verification starts from the initial snapshot and skips later checkpoints.
+
+The prior Fade Lab build completed 86,355 frames with original fades, d3d8to9, expanded address space and the experimental loader. All 25 RNG corrections matched the native D3D8 baseline. That was assisted playback. The public RC2 package uses your original provider and needs independent full-run verification.
+
+The packaged tools passed the first 300 frames with the matching local provider. If savestate.dll differs, select a trusted provider folder matching the movie in Settings. Never run a DLL supplied in an untrusted recording.
+
+### Optional expanded address space
+
+**Expanded address space (LAA)** is off by default. It is available only for background verification of original JP movies on 64-bit Windows. It gives the 32-bit game more address space. Allocation failures and checkpoint damage remain possible.
+
+- Keep the regular game folder in Settings. In a separate folder, copy the game contents **except gta-vc.exe**. From PowerShell in the package root, substitute your own folders and run the following command.
+
+~~~powershell
+.\prepare-laa.ps1 -SourceFolder "D:\VC-JP" -CopyFolder "D:\VC-JP-LAA"
+~~~
+
+- The helper verifies both images, changes only the LAA flag and refuses to overwrite an existing executable. Keep this copy local. The launcher checks its exact fingerprint.
+- Enable LAA and select the prepared folder when prompted. **Use d3d8to9 (OBS)** is optional. Check it only for a copy with the wrapper installed. It allows different plugins and user settings. Right-click LAA to change the saved folder for the current graphics mode. Native and wrapper folders are remembered separately. To revert, clear LAA.
+
 ## Aim Lab and Road View
 
-These experimental tools are in the development source. The v0.1.0-rc.1 download predates them.
+### GPU and interior views
+
+Road View uses its own Direct3D 11 device independently of the game's D3D8 or D3D9 setting. The footer shows D3D11 or CPU. On failure it falls back to software and writes Renderer.log. Create an empty software.flag next to RoadView.exe before starting to force software rendering. Remove it to retry the GPU.
+
+Tommy appears as a teal skeleton on foot when bone data is valid, otherwise as a simple marker. P toggles other pedestrians. The area number selects local collision geometry automatically. The mansion, North Point Mall and Malibu Club were checked on JP snapshots. Use Tab for overhead view if a wall blocks the camera. Geometry is approximate and transitions can briefly show the exterior.
 
 **One-frame aim assist (JP only).** Use a windowed game. Freeze during manual recording or after a retake has finished seeking. Hold the sniper scope or first-person rifle view and let the camera settle. Zoom before aiming.
 
