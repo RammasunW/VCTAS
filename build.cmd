@@ -7,6 +7,8 @@ if /i not "%VSCMD_ARG_TGT_ARCH%"=="x86" (
 pushd "%~dp0"
 if not exist build mkdir build
 cd build
+cl /nologo /std:c++20 /EHsc /W4 /WX ..\probe-check.cpp user32.lib /Fe:probe-check.exe
+if errorlevel 1 goto fail
 cl /nologo /std:c++20 /EHsc /W4 /WX /c ..\replay.cpp
 if errorlevel 1 goto fail
 cl /nologo /std:c++20 /EHsc /W4 /WX ..\compare.cpp replay.obj /Fe:tas-compare.exe

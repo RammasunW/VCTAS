@@ -1,3 +1,4 @@
+#include "timing.h"
 #include "keyboard_guard.h"
 #include "replay.h"
 #include "replay_clock.h"
@@ -255,7 +256,13 @@ void TestMissionAudioClock() {
     assert(phone.Sample(1927).Finished());
 }
 
+
 void TestPopulationBudgetMovie() {
+    assert((jp::VerifiedBudget({2,0},{1,1}) == jp::PopulationBudget{2,0}));
+    assert((jp::VerifiedBudget({},{2,1}) == jp::PopulationBudget{}));
+    assert((jp::VerifiedBudget({},{}) == jp::PopulationBudget{}));
+    for(auto b : {jp::PopulationBudget{1,1},jp::PopulationBudget{1,2},jp::PopulationBudget{2,0}})
+        assert(jp::VerifiedBudget({},b)==b);
     jp::ControlFrame frame{};
     frame.rngSeed = 0x12345678;
     frame.rngValid = true;

@@ -42,7 +42,8 @@ if (!$expanded -and $fingerprint.Target -ne 'JP Capcom 2004 reference image') {
 }
 
 $build = Join-Path $PSScriptRoot 'build'
-$dll = Join-Path $build 'tas-jp-probe.dll'
+. "$PSScriptRoot/probe-location.ps1"
+$dll = Resolve-VCTASProbe $build 'tas-jp-probe.dll'
 if ($Mode -eq 'play') {
     if (!$Trace) { throw 'Pass a gameplay TSV with -Trace.' }
     $arguments = @($game[0].Id, $dll, $Mode, (Resolve-Path -LiteralPath $Trace).ProviderPath)

@@ -293,6 +293,8 @@ void WriteState(std::FILE* output, const char* label, LONG cursor, const jp::Pla
     if (cursor >= 0)
         diagnostic("Pre", state.beforeWorld);
     diagnostic("Post", state.afterIdle);
+    if (state.budget.streaming)
+        std::fprintf(output, " workload=%u%u", unsigned(state.budget.streaming), unsigned(state.budget.population));
     std::fputc('\n', output);
 }
 }

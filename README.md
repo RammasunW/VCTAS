@@ -9,6 +9,12 @@ Record and edit inputs against the original **Japanese Capcom 2004 PC executable
 | TAS launcher, recording, verification and aim assist | Yes | No |
 | Standalone Road View | Yes | Yes |
 
+## Legacy timing recovery
+
+Strict batched Replay and Retake automatically look for successful runs in the launcher recording directory and beside the source run (up to 16 recent matching control logs). Keep the original run directories with manifest.json, movie-input.vctas, control and drive logs. A matching movie SHA-256, starting snapshot, consecutive verified batches, gameplay and RNG are required. Recovery stops before the first logged correction. Older logs identify the streaming decision only. The second workload decision is learned after strict verification. Menus may have neither. No source movie or RNG is edited.
+
+Look for Timing reference, Timing cache and Timing export in the control log. To reset learned decisions, close the game and move the matching timing-<movie SHA-256>.v2 file out of build/build. Reference logs may populate it again. Without a matching reference the first replay can still diverge. Assisted playback and the separate traffic search controller do not use this cache.
+
 ## What to trust
 
 Keep an untouched movie and its initial snapshot. Checkpoints speed up editing but repeated restores can stretch meshes, lose textures, stall model loading or damage collision data. The 32-bit process can exhaust address space. Restart and replay from frame zero if a restore looks suspect. Matching hashes do not check every object or rendered pixel.
@@ -40,7 +46,7 @@ New recordings made with supported JP v3 settings include `binding-profile.json`
 
 The prior Fade Lab build completed 86,355 frames with original fades, d3d8to9, expanded address space and the experimental loader. All 25 RNG corrections matched the native D3D8 baseline. That was assisted playback. The public RC3 package uses your original provider and needs independent full-run verification.
 
-**RC3 test coverage.** The RC3 controller matched 300 frames with the original provider and an existing local probe. Two fresh extractions on the test PC failed to attach with Windows error 126 before playback. Keep a working installation. If startup fails, check the run’s control-*.err and confirm that you extracted the complete ZIP including build/tas-jp-probe.dll. Clean-install playback remains unverified.
+**RC3 attachment hotfix.** Windows can accept a previously used probe path while rejecting new paths with error 126. Before opening the game, RC3 checks registration in a temporary helper. It tries a stable copy under %LOCALAPPDATA%\VCTAS\JP, the extracted DLL, then a remembered compatible location. If all fail, save work and sign out of Windows before retrying. A restart of the launcher alone may not free the Windows session resources. No game or provider files are replaced. Keep a working installation until you have verified your movie.
 
 If savestate.dll differs, select a trusted provider folder matching the movie in Settings. Never run a DLL supplied in an untrusted recording.
 
@@ -65,13 +71,13 @@ Road View uses its own Direct3D 11 device independently of the game's D3D8 or D3
 
 Tommy appears as a teal skeleton on foot and inside vehicles when bone data is valid, otherwise as a simple marker. P toggles other pedestrians. The area number selects local collision geometry automatically. The mansion, North Point Mall and Malibu Club were checked on JP snapshots. Use Tab for overhead view if a wall blocks the camera. Geometry is approximate and transitions can briefly show the exterior.
 
-**One-frame aim assist (JP only).** Use a windowed game. Freeze during manual recording or after a retake has finished seeking. Hold the sniper scope or first-person rifle view and let the camera settle. Zoom before aiming.
+**One-frame aim assist (JP only).** Use a windowed game. Freeze during manual recording or after a retake has finished seeking. Let the on-foot mouse camera settle. For first-person weapons, enter aim view and finish zooming first.
 
 1. Press numpad **/** to show head markers and **\*** to cycle candidates.
-2. Press numpad **+** once to queue the displayed mouse movement. Keep the scope held and press **Page Down** once. Hiding the overlay cancels the queue.
+2. Press numpad **+** once to queue the displayed mouse movement. Keep the same camera mode and press **Page Down** once. Hiding the overlay cancels the queue.
 3. Check the result and fire manually on a later frame. The movie stores the mouse movement. Playback does not search for the target again.
 
-Use stationary targets. Only camera modes 7 and 34 are supported. Unknown sensitivity patches, stale head poses, motion and integer rounding can spoil the result. Each axis is limited to ±1,024 per step. Recalculate after a partial turn. A marker does not guarantee a clear shot.
+Supports normal on-foot mouse aiming (4), sniper (7), rocket launcher (8) and first-person rifle (34). The marker shows the current head. Lead estimates one update of relative movement from the last simulation step, using vehicle velocity for riders. It cannot predict animation, turning, camera collision changes, projectile travel or the later firing frame. Recheck before firing. Unknown sensitivity patches, stale head poses, motion and integer rounding can spoil the result. Each axis is limited to ±1,024 per step. Recalculate after a partial turn. A marker does not guarantee a clear shot.
 
 **Road View.** Enable **Show Road View** in the launcher before starting the game. The launcher remembers the choice and supplies your game folder. The separate window follows the player facing forward even while you look back. Focus it to use **Tab** for overhead/chase, **wheel** for distance, **P** for pedestrians and **T** for always on top. Arrange it before recording, then return focus to the game.
 

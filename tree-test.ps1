@@ -14,6 +14,8 @@ if ((Split-Path -Parent $folder) -notin $allowedRoots -or (Split-Path -Leaf $fol
     throw 'Use a staged jp run from this test build.'
 }
 if (Get-Process gta-vc -ErrorAction SilentlyContinue) { throw 'Vice City is already running.' }
+. "$PSScriptRoot/probe-location.ps1"
+$null=Resolve-VCTASProbe $preparedRoot 'vehicle-probe.dll'
 . "$PSScriptRoot/verification-helpers.ps1"
 $manifest = Get-Content -Raw -LiteralPath (Join-Path $folder 'manifest.json') | ConvertFrom-Json
 $gameExe = $manifest.Game

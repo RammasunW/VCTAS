@@ -99,9 +99,9 @@ struct Overlay {
             sprintf_s(text," #%d model %d%s | %.1fm | %.2f %.2f %.2f ",it->slot,it->model,it->candidate?" Sanchez *":"",it->range,it->head.x,it->head.y,it->head.z);
             line(50,text);
             if(it->solved){
-                sprintf_s(text," %s X %+d  Y %+d | %s | static residual %.3fm ",queue?"QUEUED":"Next",it->dx,it->dy,it->limited?"partial turn":"estimate",it->miss);
+                sprintf_s(text," %s X %+d  Y %+d | %s | lead %.2fm | residual %.3fm ",queue?"QUEUED":"Next",it->dx,it->dy,it->limited?"partial turn":"estimate",it->lead.length(),it->miss);
                 line(69,text);
-            }else if(scene.cam.scoped())line(69," Unsupported sensitivity or elevation | queue disabled ");else line(69," Enter a settled sniper or first-person rifle view ");
+            }else if(scene.cam.scoped()||scene.cam.follow())line(69," Check camera, sensitivity or elevation | queue disabled ");else line(69," Use on-foot mouse view or first-person weapon aim ");
             if(key){std::printf("aim cursor=%ld slot=%d model=%d head=%.4f,%.4f,%.4f fov=%.4f gain=%.7f,%.7f pitch=%.7f mouse=%d,%d queue=%d\n",cursor,it->slot,it->model,it->head.x,it->head.y,it->head.z,scene.cam.zoom,scene.cam.sx,scene.cam.sy,scene.cam.pitch,it->dx,it->dy,int(queue));std::fflush(stdout);}
         }else line(50,!ok?" Camera or pool unavailable ":lost?" Target lost | * select again ":" No valid heads ");
         BitBlt(screen,0,0,w,h,dc,0,0,SRCCOPY);

@@ -1,3 +1,4 @@
+#include "timing.h"
 #include "probe_control.h"
 #include "aim_overlay.h"
 #include "control_hud.h"
@@ -2123,6 +2124,10 @@ void ExportTimeline(const std::filesystem::path& directory, const Timeline& time
             timed ? jp::timedMovieSchema : jp::keyboardMovieSchema;
         if (worldInput)
             settings.adapterSchema |= jp::worldInputSchemaFlag;
+        size_t measuredFrames=0;
+        for (size_t i=0; i<count; ++i) measuredFrames += sampleAt(i).budget.streaming != 0;
+        std::printf("Timing export %s sampled=%zu total=%zu timed=%d (menus or legacy inputs can lack samples)\n",
+                    file,measuredFrames,count,static_cast<int>(timed));
         if (timed && populationBudget)
             settings.adapterSchema |= jp::populationBudgetSchemaFlag;
         if (retail) {
@@ -2233,6 +2238,7 @@ bool VerifyMovie(const jp::Report& report, const tas::Movie& expected, const cha
     return matches;
 }
 
+#include "timing_cache.h"
 bool AppendRetakePrefix(Timeline& timeline, const jp::Report& report, LONG frames) {
     for (LONG i = 0; i < frames; ++i) {
         const auto& state = report.playerAfter[i];
@@ -2241,7 +2247,7 @@ bool AppendRetakePrefix(Timeline& timeline, const jp::Report& report, LONG frame
         sample.keyboardEvents = report.inputs[i].keyboardEvents;
         sample.worldInput = report.inputs[i].worldInput;
         sample.retail = report.playbackRetail[i];
-        sample.budget = report.inputs[i].budget;
+        sample.budget = jp::VerifiedBudget(report.inputs[i].budget, state.budget);
         sample.gameplay = jp::GameplayDigest(state);
         sample.rngSeed = state.afterIdle.rngSeed;
         sample.rngValid = state.afterIdle.rngValid != 0;
@@ -2273,7 +2279,7 @@ bool AppendControlTraceBatch(Timeline& timeline, const jp::Report& report, LONG 
         sample.keyboardEvents = report.inputs[i].keyboardEvents;
         sample.worldInput = report.inputs[i].worldInput;
         sample.retail = report.playbackRetail[i];
-        sample.budget = report.inputs[i].budget;
+        sample.budget = jp::VerifiedBudget(report.inputs[i].budget, state.budget);
         sample.gameplay = jp::GameplayDigest(state);
         sample.rngSeed = state.afterIdle.rngSeed;
         sample.rngValid = state.afterIdle.rngValid != 0;
@@ -3485,6 +3491,8 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         Note("Automatic cursor lock enabled for frame stepping.");
     Note("Press End while Vice City is focused to lock or release the mouse.");
     Note(restoreCheckpointRng ? "Checkpoint RNG mode enabled for slot 1." : "Checkpoint RNG observation mode.");
+    if (recordManual && !report.populationBudgetHooks)
+        Note("Warning: JP workload timing hooks unavailable. New steps may lack timing data.");
     if (movie || recordManual || recordDrive)
         std::printf("mission audio hooks=%02x engine audio hook=%u\n", report.missionAudioHooks,
                     static_cast<unsigned>(report.engineAudioHook));
@@ -3613,6 +3621,10 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     auto finished = pipeline ? std::make_unique<jp::Report>() : nullptr;
     LARGE_INTEGER previousStart{}, frequency{};
     QueryPerformanceFrequency(&frequency);
+    TimingCache budgetCache;
+    if (movie && batchFrames && !draft && !assisted && !continuousMovie && !nativeDialogueFrom &&
+        !jp::Read(report.constantRng) && report.populationBudgetHooks && jp::HasRecordedClock(movie->settings.adapterSchema))
+        budgetCache.open(moviePath,*movie);
     const auto prepareBank = [&](jp::Report& dst, std::size_t offset) {
         // Park before loading the first measured clip so wall time never advances it between batches.
         const auto total = retake ? clockPreviewFrame : movie->frames.size();
@@ -3620,6 +3632,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                                               continuousMovie ? 84550 :
                                               nativeDialogueFrom ? nativeDialogueFrom - 1 : 0);
         PrepareMovieBatch(dst, *movie, std::span(movieTrace).first(count), offset);
+        budgetCache.apply(dst,offset,count);
         if (continuousMovie) {
             unsigned filled = 0;
             for (size_t i=0; i<count && offset+i<14100; ++i) {
@@ -4312,6 +4325,12 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                     if (!digest[13] && !digest[14]) result.inputs[i].budget = {};
                 }
             }
+            // Cache decisions drive the timer hooks only. Compare against the original movie.
+            if (!budgetCache.data.empty()) for (LONG i=0;i<count;++i) {
+                const auto& digest=movie->frames[batchOffset+i].gameplay;
+                if (!jp::HasPopulationBudget(movie->settings.adapterSchema) || (!digest[13] && !digest[14]))
+                    result.inputs[i].budget={};
+            }
             PrintPlaybackTimer(result, batchOffset);
             PrintPlaybackAudio(result, batchOffset);
             if (retake && result.playbackRng.frame)
@@ -4352,6 +4371,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                                 std::memcpy(actual.frames[i].gameplay.data(), &result.recovery[i].gameplay, 8);
                     std::ostringstream comparison;
                     succeeded = tas::CompareFrames(comparison, expected, actual.frames, batchOffset + 1);
+                    if (succeeded) budgetCache.learn(result,batchOffset,count);
                     std::printf("movie batch verification frames=%ld-%ld: %s",
                                 batchOffset + 1, batchOffset + count, comparison.str().c_str());
                 }
@@ -4581,6 +4601,8 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 WriteRetailTimer(stdout, checkpoint ? requested.cursor - checkpoint->boundary.cursor + 1 : 0, timer);
             if (recordManual && checkpoint) {
                 const auto movieFrame = requested.cursor - checkpoint->boundary.cursor + 1;
+                if (!step.budget.streaming && (step.gameplayTrace.captured & (1U << jp::AfterIdle)) && step.gameplayTrace.states[jp::AfterIdle].populationBranch >= 0)
+                    std::printf("WARNING missing timing at movieFrame=%ld\n",movieFrame);
                 if (step.budget.streaming)
                     std::printf("population budget movieFrame=%ld streaming=%u population=%u\n", movieFrame,
                         static_cast<unsigned>(step.budget.streaming), static_cast<unsigned>(step.budget.population));

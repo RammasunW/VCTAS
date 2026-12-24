@@ -795,6 +795,25 @@ if ($sourceRun) {
             $manifest.ControlTraceSHA256 = (Get-FileHash -LiteralPath $stagedControlTrace).Hash
         }
         $manifest.MovieSHA256 = (Get-FileHash -LiteralPath $stagedMovie).Hash
+        # Only list nearby candidates. The controller independently verifies the
+        # staged movie hash, snapshot, completed batches and per-frame digests.
+        if ($BatchFrames -and !$Draft -and !$AssistedReplay -and !$ClockTrace) {
+            $roots = @($recordingsRoot, (Split-Path -Parent $sourceRun)) | Select-Object -Unique
+            $logs = foreach ($root in $roots) {
+                if (!$root) { continue }
+                foreach ($dir in Get-ChildItem -LiteralPath $root -Directory -Filter 'jp-*' -ErrorAction SilentlyContinue) {
+                    if ($dir.FullName -eq $runDirectory -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+                    $info = Join-Path $dir.FullName 'manifest.json'
+                    if (Select-String -LiteralPath $info -Pattern ('"MovieSHA256"\s*:\s*"'+$manifest.MovieSHA256+'"') -Quiet -ErrorAction SilentlyContinue) {
+                        Get-ChildItem -LiteralPath $dir.FullName -File -Filter 'control-*.log' -ErrorAction SilentlyContinue
+                    }
+                }
+            }
+            if ($logs) {
+                $paths = @($logs | Sort-Object LastWriteTime -Descending | Select-Object -First 16 -ExpandProperty FullName)
+                [IO.File]::WriteAllLines((Join-Path $runDirectory 'timing-references.v1'),[string[]]$paths,[Text.UTF8Encoding]::new($false))
+            }
+        }
         if ($BatchFrames) {
             $manifest.BatchFrames = $BatchFrames
             Set-Content -LiteralPath (Join-Path $runDirectory 'batch-frames.v1') -Value $BatchFrames -Encoding Ascii
@@ -1091,6 +1110,10 @@ $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runDirectory '
 
 $launcherId = $null
 if (!$PrepareOnly) {
+    if ($Control -or $FixedMenu) {
+        . "$PSScriptRoot/probe-location.ps1"
+        $null=Resolve-VCTASProbe (Join-Path $PSScriptRoot 'build') 'tas-jp-probe.dll'
+    }
     if ($FixedMenu) {
         $controller = & (Join-Path $PSScriptRoot 'probe-jp.ps1') -Mode fresh -Background `
             -GameDirectory $gameRoot -RunDirectory $runDirectory -Trace $driveTrace -FixedMenu -WaitForWindow
