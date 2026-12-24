@@ -1,4 +1,4 @@
-# Road View · Standalone Windows viewer for Vice City
+# Road View · Standalone Windows viewer for Vice City · RC3
 [简体中文](README.zh-CN.md)
 
 Road View follows Tommy or his vehicle in a separate window. Look behind you
@@ -22,7 +22,7 @@ it follows the player's current position, even if the game later moves him.
 
 Road View uses its own Direct3D 11 device independently of the game's D3D8 or D3D9 setting. The footer shows D3D11 or CPU. On failure it falls back to software and writes Renderer.log. Create an empty software.flag next to RoadView.exe before starting to force software rendering. Remove it to retry the GPU.
 
-Tommy appears as a teal skeleton on foot when bone data is valid, otherwise as a simple marker. P toggles other pedestrians. The area number selects local collision geometry automatically. The mansion, North Point Mall and Malibu Club were checked on JP snapshots. Use Tab for overhead view if a wall blocks the camera. Geometry is approximate and transitions can briefly show the exterior.
+Tommy appears as a teal skeleton on foot and inside vehicles when bone data is valid, otherwise as a simple marker. P toggles other pedestrians. The area number selects local collision geometry automatically. The mansion, North Point Mall and Malibu Club were checked on JP snapshots. Use Tab for overhead view if a wall blocks the camera. Geometry is approximate and transitions can briefly show the exterior.
 
 ## CONTROLS
 Click the viewer before using these controls. Return focus to Vice City to
@@ -31,7 +31,7 @@ pause the game, so arrange the viewer before a run.
 
 - **Tab** — Switch between forward chase and overhead views
 - **Mouse wheel** — Adjust camera distance
-- **P** — Show or hide pedestrians and their skeletons
+- **P** — Show or hide other pedestrians and their skeletons
 - **T** — Toggle always on top
 
 Use a second monitor or run the game in windowed mode. Drag the title bar

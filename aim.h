@@ -70,20 +70,22 @@ struct Scene {
         BYTE active=0,playerIndex=0;
         DWORD pool=0,header[3]{},player=0,plugin=0;
         BYTE flags[140]{};
-        if(!read(layout.activeCam,active)||active>2||!read(layout.peds,pool)||!read(pool,header)||
+        if(!read(layout.peds,pool)||!read(pool,header)||
            header[2]!=140||!read(header[1],flags)||!read(layout.playerIndex,playerIndex)||playerIndex>1||
            !read(layout.players+playerIndex*368,player)||!player||!read(layout.skinPlugin,plugin)||plugin<16||plugin>2048)return false;
+        const bool cameraAvailable=read(layout.activeCam,active)&&active<=2;
         const DWORD c=layout.cameras+460*active;
         auto& v=cam;
-        if(!read(c+12,v.mode)||!read(c+180,v.zoom)||!(v.zoom>=1&&v.zoom<175)||
+        const bool projectPeds=cameraAvailable && !(!read(c+12,v.mode)||!read(c+180,v.zoom)||!(v.zoom>=1&&v.zoom<175)||
            !read(c+172,v.pitch)||!read(c+188,v.yaw)||!read(c+360,v.front)||!read(c+372,v.eye)||
-           !v.eye.valid()||!(std::abs(v.front.length()-1)<0.02f)||!read(layout.view,v.mat))return false;
+           !v.eye.valid()||!(std::abs(v.front.length()-1)<0.02f)||!read(layout.view,v.mat));
            v.sx=v.sy=0; // Viewer only needs pose data, never aim input.
         for(int i=0;i<140;i++){
             const DWORD p=header[0]+i*0x6d8;
             if(flags[i]&128)continue;
             Target t{};float hp=0;WORD model=0;
-            if(!read(p+0x354,hp)||!(hp>0&&hp<1e6f)||!read(p+92,model)||!read(p+52,t.root)||
+            if(p!=player&&(!projectPeds||!read(p+0x354,hp)||!(hp>0&&hp<1e6f)))continue;
+            if(!read(p+92,model)||!read(p+52,t.root)||
                !t.root.valid()||(p!=player&&(t.root-v.eye).length()>600))continue;
             t.id=(DWORD(model)<<16)|(i<<8)|flags[i]; t.slot=i;t.model=model;
             DWORD cl=0,link=0,h=0,frame=0,tag=0,bones[5]{};
