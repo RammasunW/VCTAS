@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -152,7 +152,7 @@ internal sealed class InstallFolders
     }
 }
 
-internal sealed class RecordingLauncher : Form
+internal sealed partial class RecordingLauncher : Form
 {
     private static readonly Color Background = Color.FromArgb(18, 24, 33);
     private static readonly Color Surface = Color.FromArgb(28, 38, 51);
@@ -171,6 +171,9 @@ internal sealed class RecordingLauncher : Form
     private readonly ListView library = new ListView();
     private readonly TextBox filter = new TextBox();
     private readonly ComboBox mode = new ComboBox();
+    private readonly ComboBox checkpointPicker = new ComboBox();
+    private List<PointChoice> points = new List<PointChoice>();
+    private bool changingPoint;
     private readonly NumericUpDown frame = new NumericUpDown();
     private readonly NumericUpDown batch = new NumericUpDown();
     private readonly CheckBox assistedReplay = new CheckBox();
@@ -181,8 +184,10 @@ internal sealed class RecordingLauncher : Form
     private readonly ComboBox loader = new ComboBox();
     private bool previousDiskChoice;
     private readonly CheckBox diskCheckpointLoads = new CheckBox();
+    private readonly CheckBox traffic = new CheckBox();
     private readonly CheckBox traceMission = new CheckBox();
     private readonly CheckBox traceScriptCommands = new CheckBox();
+    private readonly CheckBox recordedActions = new CheckBox();
     private readonly CheckBox allowSettings = new CheckBox();
     private readonly CheckBox expanded = new CheckBox();
     private readonly CheckBox d3d9 = new CheckBox();
@@ -252,7 +257,7 @@ internal sealed class RecordingLauncher : Form
         var settingsError = ReadInstalls();
         chinese = UsesChinese(installs.Language);
         SuspendLayout();
-        Text = L("Vice City TAS — Aim Lab", "《罪恶都市》TAS — 瞄准实验版") +
+        Text = L("Vice City TAS — Traffic Lab", "《罪恶都市》TAS — 车流实验版") +
             (CrossPluginReplay ? L(" — Cross-plugin replay", " — 跨插件回放") :
                 OptionalPatches ? L(" — Experimental", " — 实验版") : "");
         StartPosition = FormStartPosition.CenterScreen;
@@ -410,7 +415,10 @@ internal sealed class RecordingLauncher : Form
         ConfigureButton(folder, L("Open folder", "打开文件夹"), 94, delegate { if (selected != null) OpenPath(selected.Folder); });
         var add = new Button();
         ConfigureButton(add, L("Add run folder", "添加录像文件夹"), 109, delegate { AddFolder(); });
-        actions.Controls.AddRange(new Control[] { rename, notes, inspect, folder, add });
+        ConfigureButton(findVehicle, L("Find vehicle", "搜索载具"), 112, delegate { VehicleSearch(); });
+        findVehicle.Visible = File.Exists(Path.Combine(build,"vehicle-lab","savestate.dll")) &&
+            File.Exists(Path.Combine(build,"..","virtualized","savestate.dll"));
+        actions.Controls.AddRange(new Control[] { findVehicle, rename, notes, inspect, folder, add });
         area.Controls.Add(actions);
         return area;
     }
@@ -462,20 +470,45 @@ internal sealed class RecordingLauncher : Form
         mode.SelectedIndex = 0;
         mode.SelectedIndexChanged += delegate {
             UpdateActions();
+            if (Mode == LaunchMode.Replay) frame.Value = 0;
+            if (Mode == LaunchMode.Retake) frame.Value = frame.Maximum;
+            FillPoints();
             if (Mode == LaunchMode.Verify)
                 frame.Value = Math.Min(frame.Maximum, 300M);
         };
         pane.Controls.Add(Field(L("Launch mode", "启动模式"), mode));
         ConfigureNumber(frame, 1, 100000, 1);
+        checkpointPicker.DropDownStyle = ComboBoxStyle.DropDownList;
+        checkpointPicker.DropDownWidth = 535;
+        checkpointPicker.MaxDropDownItems = 14;
+        checkpointPicker.SelectedIndexChanged += delegate {
+            if (changingPoint || checkpointPicker.SelectedIndex < 0) return;
+            var choice = checkpointPicker.SelectedItem as PointChoice;
+            if (choice != null) frame.Value = choice.Frame;
+            else if (Mode == LaunchMode.Replay) frame.Value = 0;
+            UpdateActions();
+        };
+        frame.ValueChanged += delegate {
+            if (changingPoint || Mode != LaunchMode.Retake || checkpointPicker.Items.Count == 0) return;
+            changingPoint = true;
+            checkpointPicker.SelectedIndex = Math.Max(0, checkpointPicker.Items.Cast<object>().ToList().FindIndex(
+                x => x is PointChoice && ((PointChoice)x).Frame == frame.Value));
+            changingPoint = false;
+        };
+        pane.Controls.Add(Field(L("Checkpoint", "检查点"), checkpointPicker));
         pane.Controls.Add(Field(L("Frame", "帧"), frame));
         ConfigureNumber(batch, 1, 1000, 1000);
         pane.Controls.Add(Field(L("Batch frames", "每批帧数"), batch));
 
+        AddCheckBox(pane, traffic, L("Traffic and RNG monitor", "车流与随机数监视器"));
+        traffic.Checked = true;
         AddCheckBox(pane, traceMission, L("Log mission activity", "记录任务活动"));
         AddCheckBox(pane, traceScriptCommands, L("Show script commands", "显示脚本指令"));
         traceScriptCommands.Checked = true;
         AddCheckBox(pane, dialogue, L("Use timed dialogue for new inputs", "续录时按游戏帧计时对白"));
         dialogue.Checked = true;
+        AddCheckBox(pane, recordedActions, L("Recorded actions (bindings only)", "按录像动作回放（仅允许改键）"));
+        recordedActions.CheckedChanged += delegate { UpdateActions(); };
         AddCheckBox(pane, allowSettings, L("Allow changed game settings", "允许游戏设置不同"));
         AddCheckBox(pane, assistedReplay, L("Use recording RNG recovery", "使用录像的随机数恢复"));
         AddCheckBox(pane, d3d9, L("Use d3d8to9 (OBS)", "使用 d3d8to9（OBS）"));
@@ -640,18 +673,104 @@ internal sealed class RecordingLauncher : Form
         return bytes.ToString("N0") + " B";
     }
 
+    internal sealed class PointChoice {
+        public int Frame;
+        public string Name;
+        public bool Snapshot;
+        public override string ToString() {
+            return Frame.ToString(CultureInfo.InvariantCulture) + (String.IsNullOrEmpty(Name) ? "" : " · " + Name);
+        }
+    }
+
+    internal static List<PointChoice> LoadPoints(string movie, int length) {
+        var rows = new SortedDictionary<int,PointChoice>();
+        rows[0] = new PointChoice { Frame = 0, Snapshot = true };
+        if (!new[]{".names.v1",".snapshots.v1",".checkpoints.v1"}.Any(s => File.Exists(movie+s)))
+            return rows.Values.ToList();
+        string hash;
+        using (var sha = SHA256.Create())
+        using (var stream = File.OpenRead(movie))
+            hash = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+        foreach (var kind in new[]{"checkpoints","snapshots","names"}) {
+            var path = movie + "." + kind + ".v1";
+            var limit = kind == "names" ? 20000096 : kind == "snapshots" ? 7400096 : 800096;
+            if (!File.Exists(path) || new FileInfo(path).Length > limit) continue;
+            using (var reader = File.OpenText(path)) {
+                var magic = kind == "checkpoints" ? "POINTS" : kind.ToUpperInvariant();
+                if (!String.Equals(reader.ReadLine(), "VCTASJP-" + magic + "1 " + hash, StringComparison.OrdinalIgnoreCase)) continue;
+                string line;
+                while ((line = reader.ReadLine()) != null) {
+                    var parts = line.Split(new[]{kind == "names" ? '\t' : ' '}, 2);
+                    int f;
+                    if (!Int32.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out f) || f > length) continue;
+                    PointChoice row;
+                    if (kind == "names") {
+                        if (rows.TryGetValue(f,out row) && parts.Length == 2 && parts[1].Length <= 48 && !parts[1].Any(Char.IsControl))
+                            row.Name = parts[1];
+                        continue;
+                    }
+                    if (f == 0) continue;
+                    if (kind == "snapshots") {
+                        if (parts.Length != 2 || parts[1].Length != 64 || !parts[1].All(Uri.IsHexDigit)) continue;
+                        var root = Path.Combine(Path.GetDirectoryName(movie),"checkpoint-snapshots",parts[1]);
+                        if (!File.Exists(root+".sast") || !File.Exists(root+".v1")) continue;
+                    } else if (parts.Length != 1) continue;
+                    rows[f] = new PointChoice { Frame = f, Snapshot = kind == "snapshots" };
+                }
+            }
+        }
+        return rows.Values.ToList();
+    }
+
+    private async void ReadPoints(Recording source) {
+        points = new List<PointChoice>();
+        FillPoints();
+        if (source == null) return;
+        try {
+            var loaded = await Task.Run(() => LoadPoints(source.MoviePath, source.Frames));
+            if (IsDisposed || selected != source) return;
+            points = loaded;
+            FillPoints();
+        } catch (IOException) { }
+          catch (UnauthorizedAccessException) { }
+    }
+
+    private void FillPoints() {
+        changingPoint = true;
+        checkpointPicker.BeginUpdate();
+        checkpointPicker.Items.Clear();
+        bool replay = Mode == LaunchMode.Replay;
+        var start = points.FirstOrDefault(x => x.Frame == 0);
+        checkpointPicker.Items.Add(replay ? "0 · " + (start == null || String.IsNullOrEmpty(start.Name) ?
+            L("Start", "起点") : start.Name) : L("Custom frame", "自定义帧"));
+        int index = 0;
+        foreach (var point in points) {
+            if (point.Frame == 0 || point.Frame > frame.Maximum ||
+                (replay && (!point.Snapshot || point.Frame >= selected.Frames))) continue;
+            var item = new PointChoice { Frame = point.Frame, Snapshot = point.Snapshot,
+                Name = point.Name + (point.Snapshot ? "" : L(" [marker]", " [标记]")) };
+            int id = checkpointPicker.Items.Add(item);
+            if (!replay && frame.Value == point.Frame) index = id;
+        }
+        checkpointPicker.SelectedIndex = index;
+        checkpointPicker.EndUpdate();
+        changingPoint = false;
+    }
+
     private void ReadSelection()
     {
         var next = library.SelectedItems.Count == 0 ? null : (Recording)library.SelectedItems[0].Tag;
         if (next != selected)
         {
             selected = next;
+            points.Clear();
             if (!fadePreferenceEdited)
                 hideFade.Checked = selected != null && selected.HideFade;
             allowSettings.Checked = false;
             allowPlugins.Checked = false;
             UpdateActions();
-            frame.Value = Mode == LaunchMode.Verify ? Math.Min(frame.Maximum, 300M) : frame.Maximum;
+            frame.Value = Mode == LaunchMode.Replay ? 0 : Mode == LaunchMode.Verify ? Math.Min(frame.Maximum, 300M) : frame.Maximum;
+            ReadPoints(next);
         }
         UpdateActions();
     }
@@ -664,19 +783,24 @@ internal sealed class RecordingLauncher : Form
         recordingName.Text = selected == null ? L("No recording selected", "未选择录像") : selected.Name;
         details.Text = selected == null ? "" : String.Format(L("{0} take  \u00b7  {1:N0} frames  \u00b7  {2:mm\\:ss}",
             "{0}  \u00b7  {1:N0} 帧  \u00b7  {2:mm\\:ss}"), TakeText(selected), selected.Frames, TimeSpan.FromSeconds(selected.Frames / 30.0));
+        frame.Minimum = action == LaunchMode.Replay ? 0 : 1;
+        checkpointPicker.Enabled = canLaunch && (action == LaunchMode.Replay || action == LaunchMode.Retake);
         frame.Maximum = selected == null ? 1 : Math.Min(action == LaunchMode.Preview ? 1000 : 99999, selected.Frames);
         frame.Enabled = available && action != LaunchMode.Replay;
         batch.Enabled = available && action != LaunchMode.Preview;
         mode.Enabled = available;
         hideFade.Enabled = traceMission.Enabled = traceScriptCommands.Enabled = !launching;
         roadView.Enabled = lockStepCursor.Enabled = !launching;
+        findVehicle.Enabled = available && selected.CanRetake && selected.Frames>=3;
         rename.Enabled = notes.Enabled = folder.Enabled = inspect.Enabled = available;
         d3d9.Visible = action == LaunchMode.Replay || action == LaunchMode.Verify;
         d3d9.Enabled = canLaunch;
         expanded.Visible = action == LaunchMode.Verify;
         expanded.Enabled = canLaunch && Environment.Is64BitOperatingSystem;
         bool useWrapper = d3d9.Checked && (action == LaunchMode.Replay || action == LaunchMode.Verify);
-        allowSettings.Enabled = available && !useWrapper;
+        recordedActions.Enabled = available && (action == LaunchMode.Replay || action == LaunchMode.Verify || action == LaunchMode.Retake);
+        recordedActions.Text = action == LaunchMode.Retake ? L("Use my bindings at retake", "续录时切换为我的按键") : L("Recorded actions (bindings only)", "按录像动作回放（仅允许改键）");
+        allowSettings.Enabled = available && !useWrapper && !(recordedActions.Enabled && recordedActions.Checked);
         allowPlugins.Visible = CrossPluginReplay && (action == LaunchMode.Replay || action == LaunchMode.Verify);
         assistedReplay.Enabled = canLaunch && Mode == LaunchMode.Verify;
         allowPlugins.Enabled = canLaunch && !useWrapper;
@@ -691,16 +815,46 @@ internal sealed class RecordingLauncher : Form
             action == LaunchMode.Verify ? L("Checks from frame 0. Wait for readiness before switching apps. Game closes automatically.", "从第 0 帧开始校验。请等待就绪提示再切换窗口。结束后游戏自动关闭。") :
             action == LaunchMode.Retake && !selected.CanRetake ? L("Retakes require a recording with timing and mission audio.", "续录需要包含计时和任务音频数据的录像。") :
             action == LaunchMode.Preview && !selected.HasClock ? L("This recording has no embedded timing for a frame preview.", "此录像缺少预览所需的计时数据。") :
+            action == LaunchMode.Replay && checkpointPicker.SelectedItem is PointChoice ?
+            L("Press Insert in gameplay to replay from this checkpoint. Earlier frames are skipped.", "进入游戏后按 Insert 从该检查点回放。跳过之前的帧。") :
             L("Once in gameplay, press Insert to freeze, then F8 and F9 to load slot 1.", "进入游戏后，按 Insert 冻结，再按 F8、F9 读取存档槽 1。");
     }
 
     private void AddFolder()
     {
-        using (var browse = new FolderBrowserDialog { Description = L("Choose a run folder or its parent recordings folder.", "请选择运行文件夹或存放多个录像的上级文件夹。"), ShowNewFolderButton = false })
+        using (var dialog = new Form { Text = L("Add recording folder", "添加录像文件夹"), Font = Font,
+            BackColor = Surface, ForeColor = Ink, FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(610, 145),
+            MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false })
+        using (var fields = new TableLayoutPanel { Location = new Point(12, 10), Size = new Size(586, 76),
+            ColumnCount = 2, RowCount = 2 })
         {
-            if (browse.ShowDialog(this) != DialogResult.OK)
-                return;
-            var root = browse.SelectedPath;
+            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 105));
+            fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+            var input = AddInstallField(fields, dialog, 0,
+                L("Paste a run folder or its parent folder", "粘贴录像文件夹或其上级文件夹路径"), "");
+            var add = new Button { Location = new Point(390, 94) };
+            var cancel = new Button { Location = new Point(496, 94), DialogResult = DialogResult.Cancel };
+            string root = null;
+            ConfigureButton(add, L("Add", "添加"), 98, delegate {
+                root = Environment.ExpandEnvironmentVariables(input.Text.Trim().Trim('"').Trim());
+                if (!Directory.Exists(root)) {
+                    MessageBox.Show(dialog, L("Choose an existing folder.", "请选择存在的文件夹。"), dialog.Text);
+                    input.Focus();
+                    return;
+                }
+                root = Path.GetFullPath(root);
+                dialog.DialogResult = DialogResult.OK;
+            });
+            ConfigureButton(cancel, L("Cancel", "取消"), 98, delegate { dialog.Close(); });
+            dialog.Controls.AddRange(new Control[] { fields, add, cancel });
+            dialog.AcceptButton = add;
+            dialog.CancelButton = cancel;
+            dialog.AutoScaleDimensions = new SizeF(96, 96);
+            dialog.AutoScaleMode = AutoScaleMode.Dpi;
+            dialog.Shown += delegate { input.Focus(); };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
             var folders = new[] { root }.Concat(LocalDirectories(root, "*")).ToList();
             var nestedBuild = Path.Combine(root, "build");
             if (Directory.Exists(nestedBuild))
@@ -1041,6 +1195,7 @@ internal sealed class RecordingLauncher : Form
             return;
         var action = Mode;
         var args = new List<string> { "-FromRun", selected.Folder, "-Movie", selected.FileName };
+        if (recordedActions.Enabled && recordedActions.Checked) args.Add("-RecordedActions");
         if (action == LaunchMode.Verify)
             args.AddRange(new[] { "-PrepareOnly", "-FromFrameZero", "-Retake", "-MissionAudioClock" });
         if (action == LaunchMode.Verify && assistedReplay.Checked)
@@ -1053,8 +1208,10 @@ internal sealed class RecordingLauncher : Form
             if (dialogue.Checked)
                 args.Add("-MissionAudioClock");
         }
+        bool fromPoint = action == LaunchMode.Replay && checkpointPicker.SelectedItem is PointChoice;
+        if (fromPoint) args.AddRange(new[] { "-ReplayCheckpoint", ((PointChoice)checkpointPicker.SelectedItem).Frame.ToString(CultureInfo.InvariantCulture) });
         int length = action == LaunchMode.Replay ? selected.Frames : (int)frame.Value;
-        if (action != LaunchMode.Preview && (action == LaunchMode.Verify || length > 1000 || batch.Value < 1000))
+        if (action != LaunchMode.Preview && (fromPoint || action == LaunchMode.Verify || length > 1000 || batch.Value < 1000))
             args.AddRange(new[] { "-BatchFrames", ((int)batch.Value).ToString(CultureInfo.InvariantCulture) });
         bool useExpanded = action == LaunchMode.Verify && expanded.Checked;
         if (useExpanded) args.Add("-ExpandedAddressSpace");
@@ -1072,14 +1229,16 @@ internal sealed class RecordingLauncher : Form
                 if (folder == null) return;
                 args.AddRange(new[] { "-GameDirectory", folder });
             }
-            if (allowSettings.Checked)
+            if (allowSettings.Checked && !(recordedActions.Enabled && recordedActions.Checked))
                 args.Add("-AllowUserSettingsChange");
             if (CrossPluginReplay && (action == LaunchMode.Replay || action == LaunchMode.Verify) && allowPlugins.Checked)
                 args.Add("-AllowPluginChanges");
         }
         if (traceMission.Checked)
             args.Add("-TraceMission");
-        StartGame(args, action == LaunchMode.Retake ?
+        StartGame(args, fromPoint ?
+            L("In gameplay, press Insert. The selected checkpoint loads automatically.", "进入游戏后按 Insert，自动读取所选检查点。") :
+            action == LaunchMode.Retake ?
             L("In gameplay, press Insert. If the retake stays waiting, press F8 and F9.", "进入游戏后按 Insert 冻结。若仍在等待续录，请按 F8、F9。") :
             L("In gameplay, freeze with Insert, then press F8 and F9 to start playback.", "进入游戏后，按 Insert 冻结，再按 F8、F9 开始回放。"));
     }
@@ -1222,6 +1381,7 @@ internal sealed class RecordingLauncher : Form
             options.Add("-LockCursorWhileStepping");
         options.Add(loader.Items.Count == 2 && loader.SelectedIndex == 0 ? "-VirtualizedLoader" : "-FallbackLoader");
         options.Add(diskCheckpointLoads.Checked ? "-DiskCheckpointLoads" : "-ReuseCheckpointGraphics");
+        if (traffic.Checked) options.Add("-TrafficMonitor");
         if (traceScriptCommands.Checked)
             options.Add("-TraceScriptCommands");
         launching = true;

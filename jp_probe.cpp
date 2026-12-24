@@ -120,7 +120,11 @@ void TraceFrameRng(DWORD caller, DWORD seed, bool seedCall, DWORD argument, DWOR
         ++trace.dropped;
 }
 
+#include "traffic_probe.inl"
+
 void TraceRng(const BYTE* record, DWORD caller, bool seedCall, DWORD argument, DWORD audioServiceCaller = 0) {
+    if (trafficActive && record && __readfsdword(0x24) == report->gameThread)
+        TrafficDraw(caller, ReadField<DWORD>(record, jp::rngSeedOffset), seedCall, argument);
     const auto mode = report->rngTraceActive;
     if (!record || mode == jp::RngTraceOff)
         return;
@@ -204,6 +208,10 @@ __declspec(noinline) const BYTE* __cdecl TraceDraw(int create) {
         if (matches && stack[6] == 0x5F9A41)
             serviceCaller = stack[9];
     }
+    if (trafficActive && stack[3]==0x438684 && !trafficActive->roadDraws)
+        CaptureQuery(reinterpret_cast<const BYTE*>(stack+4)+0x4c);
+    if (trafficActive && stack[3]==0x427708 && record)
+        ForecastRoad(stack+4,ReadField<DWORD>(record,jp::rngSeedOffset));
     TraceRng(record, stack[3], false, 0, serviceCaller);
     return record;
 }
@@ -1573,6 +1581,14 @@ void PublishControlBoundary() {
         }
         InterlockedExchange(&report->controlRestoreAccepted, accepted);
     }
+    if (report->traffic.enabled && (restoring || force || !controlStepping)) {
+        StartTraffic();
+        if (trafficActive) {
+            trafficActive->snapshot=true;
+            trafficActive->seed=boundary.rngSeed;
+            FinishTraffic();
+        }
+    }
     boundary.memory = ReadMemoryTelemetry(static_cast<DWORD>(time), static_cast<DWORD>(boundary.cursor), player);
     InterlockedIncrement(&report->controlVersion);
     InterlockedExchange(&report->controlParked, 1);
@@ -2589,9 +2605,48 @@ void __cdecl Timer() {
     CallTimer(jp::timer.address);
     sampleVirtualClock = false;
 }
+// Cursor display counts belong to the game's GUI thread. Balance only our own increments.
+void SyncDesktopPointer(bool control) {
+    static int increments=0;
+    static HCURSOR previous=nullptr;
+    static bool showing=false;
+    const HWND window=report->pointerWindow;
+    const bool freeMode=control && window && jp::Read(report->pointerMode)==1;
+    POINT pt{};
+    const bool inside=freeMode && GetCursorPos(&pt) &&
+                      GetAncestor(WindowFromPoint(pt),GA_ROOT)==window && ScreenToClient(window,&pt);
+    RECT rect{};
+    if(inside && GetClientRect(window,&rect) && PtInRect(&rect,pt)){
+        static HCURSOR arrow=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512));
+        if(!showing)previous=GetCursor();
+        showing=true;
+        if(GetCursor()!=arrow)SetCursor(arrow);
+        CURSORINFO ci{sizeof(CURSORINFO)};
+        if(GetCursorInfo(&ci) && !(ci.flags&CURSOR_SHOWING) && increments<32){
+            do {++increments;} while(ShowCursor(TRUE)<0 && increments<32);
+        }
+    }else if(showing){
+        if(window && GetForegroundWindow()==window && !freeMode)SetCursor(previous);
+        while(increments>0){ShowCursor(FALSE);--increments;}
+        showing=false;
+    }
+}
+
+// Drop only physical motion. Buttons, wheel, recorded samples and authored deltas
+// follow their existing paths. Drain the accumulated relative sample after relock.
+void FilterDesktopMotion(){
+    if(!jp::Read(report->controlActive) || playbackFrame || controlReplaying)return;
+    const LONG mode=jp::Read(report->pointerMode);
+    if(mode==0)return;
+    if(mode==1 || GetForegroundWindow()!=report->pointerWindow){
+        InterlockedExchange(&report->discardPointerDelta,1);
+    }else if(!InterlockedExchange(&report->discardPointerDelta,0))return;
+    std::memset(reinterpret_cast<BYTE*>(jp::mouseNew)+8,0,2*sizeof(float));
+}
 void __cdecl Pads() {
     ReseedConstantRng();
     Invoke(jp::pads, 4);
+    FilterDesktopMotion();
     controlsAfterPads = ReadGlobal<WORD>(jp::playerControlsDisabled);
     if (playbackFrame && !playbackApplied) {
         TransferInput(playbackFrame->input, true);
@@ -2670,6 +2725,7 @@ bool BuildFixedMenuInput(jp::StartupDiagnostic& startup, const jp::StartupMenuSe
 
 void __cdecl FrontendPads() {
     Invoke(jp::frontendPads, 4);
+    FilterDesktopMotion();
     auto& startup = report->startup;
     if (startup.fixedMenuWindow && jp::Read(report->command) == jp::FreshArmed) {
         jp::InputStates input{};
@@ -3302,6 +3358,27 @@ void PaceContinuousStep(LONG epoch) {
     nextUpdate = Clock::now() + interval;
 }
 
+// Forward text only during an explicit frozen checkpoint rename. Keep the game
+// foreground so the retail focus handler cannot enter the pause menu.
+WNDPROC desktopNext;
+LRESULT CALLBACK DesktopInputProc(HWND window, UINT msg, WPARAM key, LPARAM data) {
+    if (msg == WM_SETCURSOR && LOWORD(data) == HTCLIENT &&
+        jp::Read(report->controlActive) && jp::Read(report->pointerMode) == 1) {
+        SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));
+        return TRUE;
+    }
+    const auto panel = report->namePanel;
+    if (panel && jp::Read(report->controlActive) && jp::Read(report->command) == jp::Freeze &&
+        GetForegroundWindow() == window) {
+        if (msg == WM_CHAR || msg == WM_KEYDOWN || msg == WM_KEYUP) {
+            if (msg == WM_CHAR || (msg == WM_KEYDOWN && (key == VK_LEFT || key == VK_RIGHT || key == VK_DELETE)))
+                PostMessageW(panel, WM_APP + 291, key, msg);
+            return 0;
+        }
+    }
+    return CallWindowProcW(desktopNext, window, msg, key, data);
+}
+
 // Dedicated verification process only. Leave Windows' real foreground owner
 // alone. Keep a focus transition out of the retail pause/cutscene handlers.
 WNDPROC verificationNext;
@@ -3365,6 +3442,26 @@ void __cdecl Idle(void* arg) {
         control = 0;
         command = jp::Run;
     }
+    const bool desktopInput = control && (report->namePanel || jp::Read(report->pointerMode)==1);
+    if (desktopInput && !desktopNext && report->pointerWindow &&
+        GetWindowThreadProcessId(report->pointerWindow, nullptr) == GetCurrentThreadId()) {
+        desktopNext = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(report->pointerWindow, GWLP_WNDPROC,
+            reinterpret_cast<LONG_PTR>(&DesktopInputProc)));
+    }
+    if (desktopNext && !desktopInput && report->pointerWindow &&
+        GetWindowLongPtrW(report->pointerWindow, GWLP_WNDPROC) == reinterpret_cast<LONG_PTR>(&DesktopInputProc) &&
+        SetWindowLongPtrW(report->pointerWindow, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(desktopNext)))
+        desktopNext = nullptr;
+    if (control && jp::Read(report->traffic.enabled) && !report->traffic.hooks) {
+        LONG mask = 0;
+        if (InstallTraceCall({0x427346,0x426EE0}, reinterpret_cast<DWORD>(ObserveChoice))) mask |= 1;
+        if (InstallTraceCall({0x42911B,0x4DAD60}, reinterpret_cast<DWORD>(ObserveAdd))) mask |= 2;
+        if (InstallTraceCall({0x409C73,0x426DD0}, reinterpret_cast<DWORD>(ObserveStream))) mask |= 4;
+        if (InstallTraceCall({0x40B74F,0x426DD0}, reinterpret_cast<DWORD>(ObserveWarm))) mask |= 8;
+        if (InstallTraceCall({0x409CA8,0x40E6B0}, reinterpret_cast<DWORD>(ObserveRequest))) mask |= 16;
+        InterlockedExchange(&report->traffic.hooks, mask ? mask : -1);
+    }
+    SyncDesktopPointer(control!=0);
     command = CheckRestore(command);
     if (command != jp::Playback && report->rngTraceActive == jp::RngTracePlayback)
         CancelPlaybackRngTrace();
@@ -3493,6 +3590,7 @@ void __cdecl Idle(void* arg) {
         ResetKeyboardQueue();
         BeginStepRngTrace();
     }
+    if (report->traffic.enabled && (controlStepping || playbackFrame || (control && command==jp::Run && !paused && !controlUnavailable && arg))) StartTraffic();
     jp::WantedStep wanted{};
     jp::MissionAudioStep missionAudio{};
     jp::EngineAudioStep engineAudio{};
@@ -3672,6 +3770,7 @@ void __cdecl Idle(void* arg) {
         streamIoFrame = 0;
     }
     clockStep = false;
+    if (trafficActive) FinishTraffic();
     if (controlStepping)
         EndStepRngTrace();
     if (controlStepping && controlFrame.verified) {

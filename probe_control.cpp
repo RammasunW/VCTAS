@@ -245,6 +245,104 @@ bool GameWindowMatches(HWND game, const GameWindowOptions& options) {
     return GetWindowRect(game, &actual) && actual.left == options.position->x && actual.top == options.position->y;
 }
 
+// Read-only raw deltas for the frozen HUD. Never feed these estimates into the movie.
+class PointerPreview {
+    HWND sink{};
+public:
+    LONG x=0,y=0;
+    bool moved=false;
+    void Clear(){x=y=0;moved=false;}
+    void Poll(bool enabled){
+        if(!enabled)Clear();
+        if(!sink && enabled){
+            sink=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
+            if(!sink)return;
+            RAWINPUTDEVICE device{1,2,RIDEV_INPUTSINK,sink};
+            if(!RegisterRawInputDevices(&device,1,sizeof(device))){
+                DestroyWindow(sink);sink=nullptr;return;
+            }
+        }
+        if(!sink)return;
+        MSG msg{};
+        while(PeekMessageW(&msg,sink,WM_INPUT,WM_INPUT,PM_REMOVE)){
+            RAWINPUT raw{};UINT bytes=sizeof(raw);
+            if(enabled && GetRawInputData(reinterpret_cast<HRAWINPUT>(msg.lParam),RID_INPUT,&raw,&bytes,
+                    sizeof(RAWINPUTHEADER))>=offsetof(RAWINPUT,data)+sizeof(RAWMOUSE) && bytes<=sizeof(raw) && raw.header.dwType==RIM_TYPEMOUSE &&
+                    !(raw.data.mouse.usFlags&MOUSE_MOVE_ABSOLUTE)){
+                const auto& m=raw.data.mouse;
+                x=static_cast<LONG>(std::clamp<long long>(static_cast<long long>(x)+m.lLastX,-99999,99999));
+                y=static_cast<LONG>(std::clamp<long long>(static_cast<long long>(y)+m.lLastY,-99999,99999));
+                moved=moved || m.lLastX || m.lLastY;
+            }
+            DefWindowProcW(sink,msg.message,msg.wParam,msg.lParam);
+        }
+    }
+    ~PointerPreview(){
+        if(sink){
+            RAWINPUTDEVICE device{1,2,RIDEV_REMOVE,nullptr};
+            RegisterRawInputDevices(&device,1,sizeof(device));
+            DestroyWindow(sink);
+        }
+    }
+};
+// Some DirectInput setups hide the hardware pointer even after WM_SETCURSOR.
+// Keep a click-through arrow over the client only while the OS pointer is hidden.
+class FreeArrow {
+    HWND overlay = nullptr;
+    int hotX = 0, hotY = 0;
+    static constexpr COLORREF key = RGB(255,0,255);
+    static LRESULT CALLBACK Draw(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+        if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+        if (msg == WM_PAINT) {
+            PAINTSTRUCT paint{};
+            HDC dc = BeginPaint(w,&paint);
+            SetDCBrushColor(dc,key);
+            FillRect(dc,&paint.rcPaint,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            DrawIconEx(dc,0,0,LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)),0,0,0,nullptr,DI_NORMAL|DI_DEFAULTSIZE);
+            EndPaint(w,&paint);
+            return 0;
+        }
+        return DefWindowProcW(w,msg,wp,lp);
+    }
+public:
+    ~FreeArrow() { if (overlay) DestroyWindow(overlay); }
+    void Update(HWND game, bool unlocked) {
+        if (!overlay && !unlocked) return;
+        const DpiContext dpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        CURSORINFO ci{sizeof(ci)};
+        POINT pt{};
+        RECT rect{};
+        if (!unlocked || !GetCursorInfo(&ci) || (ci.hCursor && (ci.flags & CURSOR_SHOWING)) ||
+            !GetCursorPos(&pt) || GetAncestor(WindowFromPoint(pt),GA_ROOT)!=game ||
+            !GetClientRect(game,&rect) || !ClientToScreen(game,reinterpret_cast<POINT*>(&rect)) ||
+            !ClientToScreen(game,reinterpret_cast<POINT*>(&rect.right)) || !PtInRect(&rect,pt)) {
+            if (overlay && IsWindowVisible(overlay)) ShowWindow(overlay,SW_HIDE);
+            return;
+        }
+        if (!overlay) {
+            WNDCLASSW wc{};
+            wc.hInstance=GetModuleHandleW(nullptr);
+            wc.lpfnWndProc=Draw;
+            wc.lpszClassName=L"VcTasFreeArrow";
+            if (!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return;
+            overlay=CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_LAYERED,
+                wc.lpszClassName,L"",WS_POPUP,0,0,GetSystemMetrics(SM_CXCURSOR),GetSystemMetrics(SM_CYCURSOR),
+                nullptr,nullptr,wc.hInstance,nullptr);
+            if (!overlay) return;
+            ICONINFO icon{};
+            if (GetIconInfo(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)),&icon)) {
+                hotX=static_cast<int>(icon.xHotspot);
+                hotY=static_cast<int>(icon.yHotspot);
+                if (icon.hbmMask) DeleteObject(icon.hbmMask);
+                if (icon.hbmColor) DeleteObject(icon.hbmColor);
+            }
+            SetLayeredWindowAttributes(overlay,key,255,LWA_COLORKEY);
+        }
+        SetWindowPos(overlay,HWND_TOPMOST,pt.x-hotX,pt.y-hotY,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        UpdateWindow(overlay);
+    }
+};
+
 class CursorConfinement {
 public:
     ~CursorConfinement() { Update(nullptr, false); }
@@ -338,6 +436,7 @@ struct Timeline {
     std::optional<std::size_t> branchStart;
     bool branching = false;
     std::set<LONG> originalCheckpoints, alternateCheckpoints;
+    CheckpointNames originalNames, alternateNames;
     SavedTimelinePoints originalSnapshots, alternateSnapshots;
 
     std::set<LONG>& Checkpoints() { return branching ? alternateCheckpoints : originalCheckpoints; }
@@ -386,6 +485,7 @@ struct Timeline {
         }
         branchStart = undo_->branchStart;
         branching = branchStart.has_value();
+        alternateNames = std::move(undo_->names);
         alternateCheckpoints = std::move(undo_->checkpoints);
         alternateSnapshots = std::move(undo_->snapshots);
         undo_.reset();
@@ -406,6 +506,8 @@ struct Timeline {
             const auto shared = static_cast<LONG>(*changedAfter);
             alternateCheckpoints.erase(alternateCheckpoints.upper_bound(shared), alternateCheckpoints.end());
             alternateCheckpoints.insert(originalCheckpoints.begin(), originalCheckpoints.upper_bound(frameNumber));
+            alternateNames.erase(alternateNames.upper_bound(shared), alternateNames.end());
+            alternateNames.insert(originalNames.begin(), originalNames.upper_bound(frameNumber));
             alternateSnapshots.erase(alternateSnapshots.upper_bound(shared), alternateSnapshots.end());
             alternateSnapshots.insert(originalSnapshots.begin(), originalSnapshots.upper_bound(frameNumber));
             branchStart = index;
@@ -418,6 +520,7 @@ struct Timeline {
                 PreserveEdit(index, offset);
                 alternateCheckpoints.erase(alternateCheckpoints.upper_bound(static_cast<LONG>(index)),
                                            alternateCheckpoints.end());
+                alternateNames.erase(alternateNames.upper_bound(static_cast<LONG>(index)), alternateNames.end());
                 alternateSnapshots.erase(alternateSnapshots.upper_bound(static_cast<LONG>(index)),
                                          alternateSnapshots.end());
                 changedAfter = index;
@@ -458,12 +561,13 @@ private:
         std::optional<std::size_t> branchStart;
         std::set<LONG> checkpoints;
         SavedTimelinePoints snapshots;
+        CheckpointNames names;
         std::deque<Entry> suffix;
     };
 
     void PreserveEdit(std::size_t invalidAfter, std::size_t prefix) {
         // Keep one edit. The original and the unchanged branch prefix are already in the timeline.
-        undo_.emplace(UndoEdit{invalidAfter, prefix, branchStart, alternateCheckpoints, alternateSnapshots, {}});
+        undo_.emplace(UndoEdit{invalidAfter, prefix, branchStart, alternateCheckpoints, alternateSnapshots, alternateNames, {}});
         if (!prefix) {
             undo_->suffix.swap(branch);
             return;
@@ -1676,6 +1780,50 @@ bool ReadDigest(std::string_view text, tas::Digest& digest) {
     return true;
 }
 
+void WriteCheckpointNames(std::ostream& output, const tas::Digest& digest, const CheckpointNames& names) {
+    constexpr char hex[] = "0123456789abcdef";
+    output << "VCTASJP-NAMES1 ";
+    for (const auto byte : digest)
+        output << hex[byte >> 4] << hex[byte & 15];
+    output << '\n';
+    for (const auto& [frame, name] : names) {
+        char bytes[4 * checkpointNameLimit];
+        const auto size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name.data(),
+            static_cast<int>(name.size()), bytes, sizeof bytes, nullptr, nullptr);
+        if (!size) throw std::runtime_error("Invalid checkpoint name");
+        output << frame << '\t';
+        output.write(bytes, size);
+        output << '\n';
+    }
+}
+
+CheckpointNames ReadCheckpointNames(const std::filesystem::path& directory, const std::set<LONG>& markers) {
+    const auto path = directory / L"timeline-names-import.v1";
+    std::error_code error;
+    if (std::filesystem::file_size(path, error) > 20000096 || error) return {};
+    std::ifstream input(path);
+    std::string version, hash, line;
+    tas::Digest digest;
+    if (!(input >> version >> hash) || version != "VCTASJP-NAMES1" || !ReadDigest(hash, digest) ||
+        FingerprintSlot(directory / L"movie-input.vctas") != digest) return {};
+    CheckpointNames names;
+    std::getline(input, line);
+    while (std::getline(input, line)) {
+        const auto tab = line.find('\t');
+        if (tab == std::string::npos || line.size() > 210) continue;
+        LONG frame;
+        const auto end = line.data() + tab;
+        const auto parsed = std::from_chars(line.data(), end, frame);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || (frame != 0 && !markers.contains(frame))) continue;
+        wchar_t name[checkpointNameLimit];
+        const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, end + 1,
+            static_cast<int>(line.size() - tab - 1), name, checkpointNameLimit);
+        if (count && std::none_of(name, name + count, [](wchar_t c) { return c < 32; }))
+            names.emplace(frame, std::wstring(name, count));
+    }
+    return names;
+}
+
 std::set<LONG> ReadTimelineCheckpoints(const std::filesystem::path& directory, std::size_t length) {
     const auto path = directory / L"timeline-checkpoints-import.v1";
     std::error_code error;
@@ -1989,7 +2137,8 @@ void ExportTimeline(const std::filesystem::path& directory, const Timeline& time
             writer.Finish();
         });
         const auto& markers = alternate ? timeline.alternateCheckpoints : timeline.originalCheckpoints;
-        if (!markers.empty()) {
+        const auto& names = alternate ? timeline.alternateNames : timeline.originalNames;
+        if (!markers.empty() || !names.empty()) {
             const auto hash = FingerprintSlot(directory / file);
             if (!hash)
                 throw std::runtime_error("Could not fingerprint the exported take for its checkpoints");
@@ -2005,6 +2154,11 @@ void ExportTimeline(const std::filesystem::path& directory, const Timeline& time
                     if (frame <= static_cast<LONG>(count))
                         output << frame << '\n';
             });
+            if (!names.empty()) {
+                auto namePath = directory / file;
+                namePath += L".names.v1";
+                jp::WriteMovieAtomically(namePath, [&](std::ostream& out) { WriteCheckpointNames(out, *hash, names); });
+            }
             const auto& snapshots = alternate ? timeline.alternateSnapshots : timeline.originalSnapshots;
             auto indexPath = directory / file;
             indexPath += L".snapshots.v1";
@@ -2918,6 +3072,9 @@ jp::PedStreamOptions ReadGateTargets(const std::filesystem::path& path, std::siz
 }
 }
 
+#include "traffic_monitor.inl"
+
+#include "binding_session.h"
 bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bool restoreCheckpointRng,
                  std::span<const jp::InputSample> driveTrace, bool preciseMouse, bool startFrozen) {
     DWORD gamePid = 0;
@@ -2976,6 +3133,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     bool publishedDraft = false;
     bool retailTest = false;
     bool traceRngMismatch = false;
+    unsigned replayCheckpoint = 0;
     bool retake = false;
     bool missionTrace = false;
     bool previewWithoutFade = false, preserveFade = false;
@@ -3086,8 +3244,12 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             const auto boundedPreview = batchFrames || std::filesystem::exists(clockTracePath) ? 0U :
                 ReadDiagnosticFrame(clockPreviewPath, jp::captureLimit);
             movie = LoadMovie(moviePath, *movieSettings, movieTrace, draft, report, batchFrames != 0, boundedPreview);
-            if (retake)
+            replayCheckpoint = ReadDiagnosticFrame(directory / L"replay-checkpoint.v1", movie->frames.size());
+            if (retake || replayCheckpoint)
                 importedTimelineSnapshots = ReadTimelineSnapshots(directory, static_cast<LONG>(movie->frames.size()));
+            if (replayCheckpoint && (retake || replayCheckpoint >= movie->frames.size() ||
+                !importedTimelineSnapshots.contains(static_cast<LONG>(replayCheckpoint))))
+                throw std::runtime_error("Replay requires a matching checkpoint before the end of the movie");
             if (!importedTimelineSnapshots.empty() && !batchFrames)
                 batchFrames = jp::captureLimit;
             if (batchFrames)
@@ -3220,6 +3382,8 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         std::fprintf(stderr, "%s\n", failure.what());
         return false;
     }
+    BindingSession bindings{memoryProcess.get(),gamePid};
+    bindings.enabled=retake && std::filesystem::exists(directory/L"local-controls.bin");
     const bool recordDrive = movieSettings && !movie && !driveTrace.empty();
     const bool recordManual = retake || (movieSettings && !movie && !recordDrive);
     report.movieRetailEnabled = false;
@@ -3244,9 +3408,22 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     const bool confineCursor = !unattended && std::filesystem::is_regular_file(directory / L"confine-cursor.v1", error);
     const bool lockStepCursor = !unattended && std::filesystem::is_regular_file(directory / L"lock-step-cursor.v1", error);
     std::optional<bool> cursorLockOverride;
+    const bool manageMouse = !unattended && (confineCursor || lockStepCursor || recordManual);
+    report.pointerWindow = unattended ? nullptr : window;
+    const auto setMouseLock = [&](bool locked) {
+        if(unattended || (!manageMouse && !cursorLockOverride.has_value()))return;
+        LONG mode=locked ? 2 : 1;
+        if(jp::Read(report.pointerMode)==mode)return;
+        if(!locked)InterlockedExchange(&report.discardPointerDelta,1);
+        InterlockedExchange(&report.pointerMode,mode);
+    };
+    setMouseLock(startFrozen ? lockStepCursor : confineCursor);
     report.rebaseCheckpointDirectory = imported &&
         std::filesystem::is_regular_file(directory / L"rebase-checkpoint-directory.v1", error);
     CursorConfinement cursorConfinement;
+    FreeArrow freeArrow;
+    PointerPreview pointerPreview;
+    float lastX=0,lastY=0;
     if (startFrozen && !recordManual) {
         Note("The frozen opening requires manual movie settings in the run directory.");
         return false;
@@ -3530,7 +3707,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     // The provider pins graphics per live save slot. In disk mode keep one
     // writable retry slot and keep the rest of the timeline in the archive.
     const unsigned diskSaveSlot = haveArchiveSlot ? 3u : 2u;
-    bool startRetakeFromSnapshot = haveArchiveSlot && retake;
+    bool startFromSnapshot = haveArchiveSlot && (retake || replayCheckpoint);
     std::optional<bool> boundaryTake;
     std::optional<unsigned> expectedSlot;
     ULONGLONG slotDeadline = 0;
@@ -3567,6 +3744,11 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     std::optional<TimelineWindow> timelineWindow;
     std::optional<TelemetryHud> telemetryHud;
     bool showDesktopTools = true;
+    std::optional<TrafficMonitor> trafficMonitor;
+    if(std::filesystem::is_regular_file(directory / L"traffic.v1",error)) {
+        const DpiContext dpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        trafficMonitor.emplace(report.traffic,directory,gamePid);
+    }
     TasWindowPlacement desktopTools;
     if ((recordManual && !unattended) || replayPanels) {
         // Keep native panel pixels, monitor placement and saved drag coordinates in the same space.
@@ -3575,7 +3757,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         telemetryHud.emplace();
         InterlockedExchange(&report.liveTelemetryEnabled, 1);
         if (recordManual && !unattended)
-            timelineWindow.emplace(window);
+            timelineWindow.emplace(window, &report.namePanel);
         if (timelineWindow && !timelineWindow->Available()) {
             timelineWindow.reset();
             Note("Timeline window unavailable. Use the controls window and seek-jp.ps1.");
@@ -3625,6 +3807,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     const auto beginRetake = [&](LONG frames, const jp::ControlBoundary& boundary, const jp::InputStates& input) {
         try {
             AppendRetakeRemainder(timeline, *movie);
+            bindings.handoff(report);
         } catch (const std::exception& failure) {
             std::printf("Retake could not open the rest of the source take: %s\n", failure.what());
             if (timelineWindow)
@@ -3640,6 +3823,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         timeline.originalSnapshots = importedTimelineSnapshots;
         for (const auto& point : timeline.originalSnapshots)
             timeline.originalCheckpoints.insert(point.first);
+        timeline.originalNames = ReadCheckpointNames(directory, timeline.originalCheckpoints);
         movieNextCursor = boundary.cursor;
         boundaryTake = false;
         movieReplayPreview = false;
@@ -3838,6 +4022,10 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
     unsigned windowAttempts = 0;
     while (!quit && IsWindow(window) && jp::Read(report.controlActive) &&
            (!gameProcess || WaitForSingleObject(gameProcess.get(), 0) != WAIT_OBJECT_0)) {
+        if(trafficMonitor) {
+            const DpiContext dpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            trafficMonitor->Update(showDesktopTools && !unattended);
+        }
         // An update awaiting acknowledgement already counts as the requested step.
         const bool continuousStepPending = continuous && pending == Step;
         const auto continuousFrameBeforePoll = continuous ? std::optional{continuous->lastFrame} : std::nullopt;
@@ -3881,6 +4069,9 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         }
         const bool focused = GetForegroundWindow() == window;
         providerKey.Poll(GetTickCount64(), focused);
+        pointerPreview.Poll(focused && recordManual && !unattended && !continuous && !review &&
+            jp::Read(report.pointerMode)==2 && !jp::Read(report.discardPointerDelta) &&
+            jp::Read(report.command)==jp::Freeze && pending==None && !queuedMouse && !aimed);
         if (unattended && report.verificationWindow) {
             static bool announced = false;
             if (jp::Read(report.verificationGuard) < 0) {
@@ -3985,6 +4176,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             }
         }
         if (boundary && !reportedPark && pending == None && !continuous) {
+            bindings.capture(directory);
             PrintBoundary("frozen", *boundary);
             if (recordManual)
                 PrintGameplayTelemetry(*boundary, 0);
@@ -4187,9 +4379,9 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 if (nativeDialogueFrom)
                     std::printf("native dialogue measurement complete: verified prefix=%u measured frames=%u-%ld\n",
                                 nativeDialogueFrom - 1, nativeDialogueFrom, played);
-                else if (retake && operationSlot != 1) {
+                else if ((retake || replayCheckpoint) && operationSlot != 1) {
                     const auto start = checkpoints[operationSlot - 1]->boundary.cursor - checkpoint->boundary.cursor;
-                    std::printf("retake verification: checkpoint=%ld target=%ld replayed=%ld frames match\n",
+                    std::printf("%s verification: checkpoint=%ld target=%ld replayed=%ld frames match\n", retake ? "retake" : "replay",
                                 start, played, played - start);
                 }
                 else
@@ -4423,7 +4615,12 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 if (one)
                     PrintGameplayTelemetry(*boundary, lastAmmoSpent, shotCadence.Timing());
             }
-            if (one && queuedMouse && !continuous && !replaying && boundary->lastStep.verified) {
+            if(one && step.verified){
+                lastX=jp::MouseAxis(step.input.mouseNew,jp::mouseXOffset);
+                lastY=jp::MouseAxis(step.input.mouseNew,jp::mouseYOffset);
+                pointerPreview.Clear();
+            }
+            if (one && !continuous && !replaying && boundary->lastStep.verified) {
                 const auto& mouse = boundary->lastStep.input.mouseNew;
                 std::printf("mouse step cursor=%ld x=%g y=%g\n", requested.cursor,
                             jp::MouseAxis(mouse, jp::mouseXOffset), jp::MouseAxis(mouse, jp::mouseYOffset));
@@ -4741,6 +4938,8 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                                              restored->cdLastSector == saved.cdLastSector;
                     const bool verified = restoreInputsMatched && (!restoreCheckpointRng || rngMatched) &&
                                           (!diskRestoreRequested || diskMatched);
+                    bindings.observe("loaded");
+                    if(bindings.editing)bindings.handoff(report);
                     PrintBoundary(restoreInputsMatched ? "checkpoint restored, input matched" :
                                   "checkpoint restored, input differed", *restored);
                     if (load->rngSeed && restored->rngValid) {
@@ -4817,6 +5016,21 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                     ++loads;
                     reportedPark = true;
                     passed = passed && verified;
+                    if (verified && replayCheckpoint && timelineOperation) {
+                        cancelTimelineOperation({});
+                        batchOffset = saved.cursor - checkpoint->boundary.cursor;
+                        if (batchOffset != static_cast<LONG>(replayCheckpoint)) {
+                            Note("Checkpoint cursor mismatch. Replay stopped.");
+                            passed = false;
+                            continue;
+                        }
+                        std::printf("checkpoint replay origin=%ld (prefix skipped)\n", batchOffset);
+                        ++drivePass;
+                        restoredCheckpoint = false;
+                        pending = Drive;
+                        startMovieBatch(*restored);
+                        continue;
+                    }
                     if (verified && batchFrames && retake) {
                         if (timelineOperation)
                             cancelTimelineOperation({});
@@ -4969,6 +5183,18 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 undoRerecord();
             clickedAction.reset();
         }
+        if (clickedAction && clickedAction->action == TimelineAction::Rename) {
+            const auto frame = clickedAction->frame;
+            const bool alt = clickedAction->alternate;
+            if (boundary && checkpoint && !movie && !timelineOperation && !continuous && !review &&
+                pending == None && (!alt || timeline.branchStart) && (frame == 0 || timeline.Checkpoints(alt).contains(frame))) {
+                auto& names = alt ? timeline.alternateNames : timeline.originalNames;
+                if (clickedAction->name.empty()) names.erase(frame);
+                else names[frame] = clickedAction->name;
+                timelineWindow->Notice(ui::Text(L"Name updated. Export to keep it.", L"名称已更新。请导出以保存。"));
+            }
+            clickedAction.reset();
+        }
         if (clickedAction && clickedAction->action == TimelineAction::MarkFrame) {
             if (focused && boundary && checkpoint && !movie && !timelineOperation && !continuous &&
                 !review && pending == None && clickedAction->frame > 0 &&
@@ -5029,9 +5255,9 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             }
         }
 
-        if (startRetakeFromSnapshot && pending == None && boundary && !boundary->retailPlaying && focused) {
-            startRetakeFromSnapshot = false;
-            timelineOperation = TimelineRequest{TimelineAction::Seek, static_cast<LONG>(clockPreviewFrame), {}};
+        if (startFromSnapshot && pending == None && boundary && !boundary->retailPlaying && focused) {
+            startFromSnapshot = false;
+            timelineOperation = TimelineRequest{TimelineAction::Seek, static_cast<LONG>(replayCheckpoint ? replayCheckpoint : clockPreviewFrame), {}};
         }
 
         std::optional<TimelineRequest> automated;
@@ -5085,6 +5311,12 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 } else {
                     const bool saving = timelineSaveSlot && (*timelineSaveSlot == 1 || atTarget);
                     const auto slot = saving ? *timelineSaveSlot : selectTimelineSlot(op.frame, op.slot.value_or(selectedSlot), op.alternate);
+                    if (replayCheckpoint && slot != 2) {
+                        Note("Replay checkpoint failed validation. No earlier checkpoint was substituted.");
+                        cancelTimelineOperation({});
+                        passed = false;
+                        continue;
+                    }
                     if (selectedSlot != slot) {
                         const auto distance = (slot + checkpointSlotCount - selectedSlot) % checkpointSlotCount;
                         const bool next = distance <= checkpointSlotCount / 2;
@@ -5111,6 +5343,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         while (automated || PeekMessageW(&message, reinterpret_cast<HWND>(-1), WM_HOTKEY, WM_HOTKEY, PM_REMOVE)) {
             const auto windowAction = std::exchange(automated, std::nullopt);
             automaticCommand |= windowAction.has_value();
+            if (timelineWindow && timelineWindow->Editing()) continue;
             if (!windowAction && replayPanels && message.wParam == timelineKey) {
                 showDesktopTools = !showDesktopTools;
                 continue;
@@ -5144,7 +5377,9 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             if (action == cursorLockKey) {
                 const auto [playingLock, stepLock] = cursorModes(boundary.has_value());
                 cursorLockOverride = !cursorLockOverride.value_or(playingLock || stepLock);
-                Note(*cursorLockOverride ? "End: mouse lock enabled." : "End: mouse lock released.");
+                pointerPreview.Clear();lastX=lastY=0;
+                setMouseLock(*cursorLockOverride);
+                Note(*cursorLockOverride ? "End: locked, live mouse enabled." : "End: free cursor, live motion ignored.");
                 continue;
             }
             if (action == undoKey) {
@@ -5304,7 +5539,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                     slot = (std::max)(2u, slot);
                 std::optional<LONG> seekTarget;
                 if (action == seekKey) {
-                    const bool startingRetake = windowAction && movie && retake;
+                    const bool startingRetake = windowAction && movie && (retake || replayCheckpoint);
                     if (!restoreCheckpointRng || (!startingRetake && movie) || !checkpoint) {
                         Note("Seek requires an active recording at a frozen frame.");
                         continue;
@@ -5618,10 +5853,14 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 timing = replayClock.sample(frame);
                 frame = timing->frame;
             }
+            const bool freeCursor=jp::Read(report.pointerMode)==1;
+            const bool previewMotion=!freeCursor && pointerPreview.moved;
             const ControlHudState hudState{phase, frame,
                 mouseX, mouseY, (queuedMouse || aimed.has_value()) && !continuous, canToggleMouse, canRewind,
                 timelineWindow && !playingMovie ? std::nullopt : hudInput, seekFrame, canRecordContinuously, canToggleCursorLock,
-                {selectedSlot, slotHasFile, armedSlot, frames[selectedSlot - 1]}, timing};
+                {selectedSlot, slotHasFile, armedSlot, frames[selectedSlot - 1]}, timing, freeCursor,
+                previewMotion, previewMotion ? float(pointerPreview.x) : freeCursor ? 0.f : lastX,
+                previewMotion ? -float(pointerPreview.y) : freeCursor ? 0.f : lastY};
             const DpiContext panelDpi(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             const auto layout = showDesktopTools ? desktopTools.Update(window, hudState, timelineWindow.has_value()) :
                                                    TasWindowLayout{};
@@ -5652,7 +5891,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                     (seekingEnabled && selected > 0 && (!entry || entry->sample.retail.modeAfter == 0)) ||
                         (canSavePoint && (!checkpoint || movieNextCursor == boundary->cursor) && !length),
                     seekingEnabled && length > 0, review.has_value(), idle && !timeline.original.empty(), hasAlternate,
-                    frozen && timeline.CanUndo()},
+                    frozen && timeline.CanUndo(), viewedAlternate ? timeline.alternateNames : timeline.originalNames},
                     layout.timeline, gameFocused);
             }
             hud->Update(hudState, layout.controls, layout.compact, gameFocused);
@@ -5673,9 +5912,11 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 pickupCycle, cutscene, telemetry.memory, scriptCommandsText,
                 jp::Read(report.traceScriptCommands) != 0, freeMB, totalMB}, layout.telemetry, gameFocused);
         }
-        if (confineCursor || lockStepCursor || cursorLockOverride.has_value()) {
+        if (manageMouse || cursorLockOverride.has_value()) {
             const auto [playingLock, stepLock] = cursorModes(boundary.has_value());
             const bool enabled = cursorLockOverride.value_or(playingLock || stepLock);
+            setMouseLock(enabled && focused && !quit);
+            freeArrow.Update(window, !quit && jp::Read(report.pointerMode)==1);
             cursorConfinement.Update(window, focused && !quit && enabled, cursorLockOverride.value_or(stepLock));
         }
         if (continuous || review || (pipeline && pending == Drive)) {
@@ -5704,7 +5945,8 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             std::fflush(stdout);
         }
     }
-    if (confineCursor || lockStepCursor || cursorLockOverride.has_value())
+    InterlockedExchange(&report.pointerMode,0);
+    if (manageMouse || cursorLockOverride.has_value())
         cursorConfinement.Update(window, false);
     if (pending != None)
         passed = false;

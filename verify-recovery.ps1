@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $RunDirectory,
     [Parameter(Mandatory)] [ValidateRange(1,99999)] [int] $Target,
@@ -53,7 +53,12 @@ try {
     $game = Get-Process gta-vc | Where-Object Path -eq $gameExe | Select-Object -First 1
     $run = & (Join-Path $PSScriptRoot 'probe-jp.ps1') -GameDirectory $gameRoot -RunDirectory $folder `
         -CheckpointRng -Mode control -Background
-    $null = WaitLog $run.ControlLog '^Control attached' 12
+    try { $null = WaitLog $run.ControlLog '^Control attached' 12 }
+    catch {
+        $reason=Get-Content -LiteralPath $run.ControlErrorLog -Tail 4 -ErrorAction SilentlyContinue
+        if($reason){throw "Controller startup failed. $reason See $($run.ControlErrorLog)"}
+        throw
+    }
     $null = WaitLog $log 'lab: state 13 menu 0 time [1-9]' 25
     Key 45 1
     if ($manifest.FromFrameZero) {

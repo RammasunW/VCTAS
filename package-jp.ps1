@@ -44,7 +44,21 @@ $references = foreach ($file in ((@($OpeningReference) + $ExtraOpeningReferences
 }
 
 $paths = [ordered]@{
-    'README.md' = 'SHARING.md'
+    'README.md' = 'README.md'
+    'SHARING.md' = 'SHARING.md'
+    'export-binding-profile.ps1' = 'export-binding-profile.ps1'
+    'binding-profile.ps1' = 'binding-profile.ps1'
+    'build/binding-audit.exe' = 'build/binding-audit.exe'
+    'TRAFFIC.md' = 'TRAFFIC.md'
+    'tree-search.ps1' = 'tree-search.ps1'
+    'tree-probe.ps1' = 'tree-probe.ps1'
+    'tree-test.ps1' = 'tree-test.ps1'
+    'build/tree-test.exe' = 'build/tree-test.exe'
+    'build/vehicle-probe.dll' = 'build/vehicle-probe.dll'
+    'docs/TAS-FRAMEWORK.md' = 'docs/TAS-FRAMEWORK.md'
+    'docs/SAVESTATE-FIXES.md' = 'docs/SAVESTATE-FIXES.md'
+    'docs/WORKING-LOG.md' = 'docs/WORKING-LOG.md'
+
     'README.zh-CN.md' = 'README.zh-CN.md'
     'docs/RELEASE-KNOWN-ISSUES.md' = 'docs/RELEASE-KNOWN-ISSUES.md'
     'docs/RELEASE-KNOWN-ISSUES.zh-CN.md' = 'docs/RELEASE-KNOWN-ISSUES.zh-CN.md'

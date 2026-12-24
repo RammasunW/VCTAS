@@ -5,6 +5,7 @@
 
 #include <windows.h>
 
+#include <map>
 #include <array>
 #include <cstddef>
 #include <optional>
@@ -43,6 +44,8 @@ struct ControlHudState {
     bool continuousHotkey, cursorLockHotkey;
     HudCheckpointSlot checkpointSlot;
     std::optional<ReplayTime> replayTime{};
+    bool freeCursor{}, previewMotion{};
+    float liveX{},liveY{};
     bool operator==(const ControlHudState&) const = default;
 };
 
@@ -112,6 +115,9 @@ private:
     bool visible_ = false, topmost_ = false;
 };
 
+using CheckpointNames = std::map<LONG, std::wstring>;
+constexpr int checkpointNameLimit = 48;
+
 struct TimelineWindowState {
     LONG current, length, selected;
     std::vector<LONG> checkpoints;
@@ -119,21 +125,24 @@ struct TimelineWindowState {
     std::optional<HudFrameInput> input;
     bool seekingEnabled, loadArmed, recording, needsRestore, retaking;
     bool canSetStart, canAddCheckpoint, canRecord, canReview, reviewing, canExport, hasAlternate, canUndo;
+    CheckpointNames names{};
     bool operator==(const TimelineWindowState&) const = default;
 };
 
-enum class TimelineAction { Seek, MarkFrame, Checkpoint, Record, Review, Stop, Export, Undo };
+enum class TimelineAction { Seek, MarkFrame, Checkpoint, Record, Review, Stop, Export, Undo, Rename };
 
 struct TimelineRequest {
     TimelineAction action;
     LONG frame;
     std::optional<unsigned> slot;
     bool alternate = false;
+    std::wstring name{};
 };
 
 class TimelineWindow {
 public:
-    explicit TimelineWindow(HWND game);
+    explicit TimelineWindow(HWND game, HWND volatile* namePanel = nullptr);
+    bool Editing() const { return editor_ != nullptr; }
     ~TimelineWindow();
     TimelineWindow(const TimelineWindow&) = delete;
     TimelineWindow& operator=(const TimelineWindow&) = delete;
@@ -150,6 +159,12 @@ public:
 private:
     static LRESULT CALLBACK WindowProc(HWND, UINT, WPARAM, LPARAM);
     void Click(POINT point);
+    void BeginRename(LONG frame);
+    void EndRename(bool commit);
+    HWND volatile* namePanel_;
+    HWND editor_ = nullptr;
+    LONG editingFrame_ = 0;
+    bool editingAlternate_ = false;
     void RegisterShortcuts(bool registerKeys);
 
     HWND game_, window_ = nullptr;
@@ -162,4 +177,18 @@ private:
     bool shortcuts_ = false;
     std::optional<bool> alternate_;
     std::size_t checkpointPage_ = 0;
+};
+
+
+class TrafficHud {
+public:
+    TrafficHud();
+    ~TrafficHud();
+    void Update(std::vector<std::wstring> lines, bool visible);
+private:
+    static LRESULT CALLBACK WindowProc(HWND, UINT, WPARAM, LPARAM);
+    HWND window_=nullptr;
+    std::vector<std::wstring> lines_;
+    RECT bounds_{};
+    bool visible_=false, topmost_=false;
 };

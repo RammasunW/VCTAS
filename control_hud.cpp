@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cwchar>
+#include <cstdio>
 #include <iterator>
 #include <string_view>
 #include <utility>
@@ -57,7 +58,7 @@ void PaintPanel(HWND window, HDC target, Draw draw) {
 constexpr wchar_t windowClass[] = L"VcTasControlHud";
 constexpr wchar_t telemetryClass[] = L"VcTasTelemetry";
 constexpr int panelWidth = 312, compactHeight = 132, guideHeight = 302, mouseGuideHeight = 347;
-constexpr LONG timelineWidth = 480, timelineHeight = 282;
+constexpr LONG timelineWidth = 640, timelineHeight = 330;
 constexpr LONG desktopMargin = 12;
 constexpr int inputHeight = 100;
 constexpr int checkpointSlotHeight = 44;
@@ -539,15 +540,15 @@ void DrawPanel(HDC dc, const ControlHudState& state, bool compact) {
         Label(dc, {165, 110, 290, 148}, timer.drift().c_str(),
               timer.driftMs() > 100 ? highlight : accent, DT_RIGHT);
     } else {
-        Label(dc, {170, 49, 294, 72}, state.queuedMouse ? ui::Text(L"Queued mouse", L"鼠标位移预设") : ui::Text(L"Live mouse", L"实时鼠标"),
+        Label(dc, {170, 49, 294, 72}, state.queuedMouse ? ui::Text(L"Queued mouse", L"鼠标位移预设") : state.freeCursor ? ui::Text(L"Free cursor", L"自由光标") : state.previewMotion ? ui::Text(L"Pending ~",L"预计位移") : ui::Text(L"Last mouse",L"上帧位移"),
               state.queuedMouse ? highlight : accent);
         SelectObject(dc, regular ? regular : GetStockObject(DEFAULT_GUI_FONT));
         wchar_t axes[36];
-        swprintf_s(axes, L"X %+d    Y %+d", state.mouseX, state.mouseY);
+        if(state.queuedMouse) swprintf_s(axes, L"X %+d   Y %+d", state.mouseX, state.mouseY);
+        else swprintf_s(axes, L"X %+.4g  Y %+.4g", double(state.liveX), double(state.liveY));
         if (state.frame >= 0)
             Label(dc, {23, 73, 145, 96}, ui::MovieTime(static_cast<unsigned>(state.frame)).c_str(), muted);
-        if (state.queuedMouse)
-            Label(dc, {170, 73, 294, 96}, axes, muted);
+        Label(dc, {165, 73, 298, 96}, axes, muted);
 
         const auto& slot = state.checkpointSlot;
         Fill(dc, {14, 109, 298, 149}, surface);
@@ -840,20 +841,27 @@ LRESULT CALLBACK TelemetryHud::WindowProc(HWND window, UINT message, WPARAM wPar
 namespace {
 constexpr wchar_t timelineClass[] = L"VcTasTimeline";
 constexpr RECT track{20, 34, timelineWidth - 20, 69};
-constexpr RECT back{14, 189, 52, 216}, forward{58, 189, 96, 216},
-               seekButton{102, 189, 165, 216}, markButton{171, 189, 243, 216}, checkpointButton{249, 189, 326, 216},
-               recordButton{332, 189, 466, 216}, takeButton{14, 221, 118, 248},
-               reviewButton{124, 221, 252, 248}, undoButton{258, 221, 366, 248},
-               exportButton{372, 221, 466, 248};
+constexpr RECT back{94, 237, 132, 264}, forward{138, 237, 176, 264},
+               seekButton{182, 237, 245, 264}, markButton{251, 237, 323, 264}, checkpointButton{329, 237, 406, 264},
+               recordButton{412, 237, 546, 264}, takeButton{94, 269, 198, 296},
+               reviewButton{204, 269, 332, 296}, undoButton{338, 269, 446, 296},
+               exportButton{452, 269, 546, 296};
 constexpr UINT timelineShortcuts[]{VK_LEFT, VK_RIGHT, VK_RETURN};
 constexpr std::size_t checkpointsPerPage = 8;
-constexpr RECT previousCheckpoints{382, 68, 466, 89}, nextCheckpoints{382, 91, 466, 112};
+constexpr RECT previousCheckpoints{524, 68, 626, 89}, nextCheckpoints{524, 91, 626, 112};
+constexpr RECT confirmName{448, 298, 530, 325}, cancelName{536, 298, 626, 325};
+constexpr RECT renameButton{524, 116, 626, 158};
+
+bool CanRename(const TimelineWindowState& state, LONG frame) {
+    return state.seekingEnabled && !state.seek && !state.recording && !state.reviewing && !state.retaking &&
+           std::binary_search(state.checkpoints.begin(), state.checkpoints.end(), frame);
+}
 
 constexpr RECT CheckpointCell(std::size_t index) {
     const auto cell = static_cast<LONG>(index);
-    const LONG left = 14 + 92 * (cell % 4);
-    const LONG top = 68 + 23 * (cell / 4);
-    return {left, top, left + 84, top + 21};
+    const LONG left = 14 + 255 * (cell % 2);
+    const LONG top = 68 + 23 * (cell / 2);
+    return {left, top, left + 247, top + 21};
 }
 
 constexpr LONG FrameAtX(LONG x, LONG length) {
@@ -905,8 +913,11 @@ void DrawTimeline(HDC dc, const TimelineWindowState& state, const std::wstring& 
     for (auto i = first; i < end; ++i) {
         const auto frame = state.checkpoints[i];
         const auto cell = CheckpointCell(i - first);
-        const auto label = frame == 0 ? std::wstring(ui::Text(L"Start", L"起点")) :
-            ui::Text(L"Frame ", L"帧 ") + std::to_wstring(frame);
+        auto label = ui::Text(L"Frame ", L"帧 ") + std::to_wstring(frame);
+        if (const auto it = state.names.find(frame); it != state.names.end())
+            label += L" · " + it->second;
+        else if (!frame)
+            label += ui::Text(L" · Start", L" · 起点");
         Fill(dc, cell, state.selected == frame ? border : surface);
         Label(dc, cell, label.c_str(), state.selected == frame ? accent : text, DT_CENTER);
     }
@@ -919,22 +930,22 @@ void DrawTimeline(HDC dc, const TimelineWindowState& state, const std::wstring& 
         Fill(dc, {x - 1, 45, x + 2, 57}, accent);
     }
 
-    Fill(dc, {14, 120, timelineWidth - 14, 183}, surface);
+    Fill(dc, {14, 168, timelineWidth - 14, 231}, surface);
     if (state.retaking) {
-        Label(dc, {22, 122, timelineWidth - 22, 181}, ui::Text(L"Replaying recorded inputs", L"正在回放已记录的输入"), accent);
+        Label(dc, {22, 170, timelineWidth - 22, 229}, ui::Text(L"Replaying recorded inputs", L"正在回放已记录的输入"), accent);
     } else if (state.input) {
         const auto& input = *state.input;
         const auto heading = ui::Text(L"Frame ", L"帧 ") + std::to_wstring(input.frame) + L" · " +
             ui::MovieTime(static_cast<unsigned>(input.frame)) + ui::Text(L"    Mouse ", L"    鼠标 ") + input.mouse;
         const auto keys = ui::Text(L"Held ", L"按住 ") + input.held + ui::Text(L"    Pressed ", L"    新按下 ") + input.pressed;
-        Label(dc, {22, 122, timelineWidth - 22, 142}, heading.c_str(), accent);
-        Label(dc, {22, 142, timelineWidth - 22, 160}, keys.c_str(), text);
+        Label(dc, {22, 170, timelineWidth - 22, 190}, heading.c_str(), accent);
+        Label(dc, {22, 190, timelineWidth - 22, 208}, keys.c_str(), text);
         if (!input.events.empty()) {
             const auto events = ui::Text(L"Events ", L"事件 ") + input.events;
-            Label(dc, {22, 160, timelineWidth - 22, 178}, events.c_str(), muted);
+            Label(dc, {22, 208, timelineWidth - 22, 226}, events.c_str(), muted);
         }
     } else {
-        Label(dc, {22, 122, timelineWidth - 22, 181}, state.selected == 0 ?
+        Label(dc, {22, 170, timelineWidth - 22, 229}, state.selected == 0 ?
               ui::Text(L"Frame 0 · 00:00 · starting checkpoint", L"第 0 帧 · 00:00 · 起点检查点") : ui::Text(L"Record or open a retake to inspect its inputs.", L"开始录像或续录后，可在此查看输入。"), muted);
     }
     const auto button = [&](RECT rect, const wchar_t* name, bool enabled) {
@@ -946,6 +957,7 @@ void DrawTimeline(HDC dc, const TimelineWindowState& state, const std::wstring& 
         button(nextCheckpoints, ui::Text(L"Next >", L"下一页 >"), end < state.checkpoints.size());
     }
     const bool selectable = state.selected >= 0 && !state.seek;
+    button(renameButton, ui::Text(L"Name / Rename", L"命名 / 重命名"), CanRename(state, state.selected));
     button(back, L"\u22121", selectable && state.selected > 0);
     button(forward, L"+1", selectable && state.selected < state.length);
     button(seekButton, ui::Text(L"Seek", L"跳转"), selectable && state.seekingEnabled);
@@ -981,12 +993,12 @@ void DrawTimeline(HDC dc, const TimelineWindowState& state, const std::wstring& 
             state.seekingEnabled ? ui::Text(L"Select a frame or checkpoint to work from.", L"选择要编辑的帧或检查点。") :
             state.canRecord ? ui::Text(L"Ready to record.", L"可以开始录制。") :
             ui::Text(L"Freeze in gameplay to use the timeline.", L"在游戏中冻结后即可使用时间轴。");
-    Label(dc, {14, 253, timelineWidth - 14, 277}, status.c_str(), muted);
+    Label(dc, {14, 301, timelineWidth - 14, 325}, status.c_str(), muted);
     SelectObject(dc, original);
 }
 }
 
-TimelineWindow::TimelineWindow(HWND game) : game_(game) {
+TimelineWindow::TimelineWindow(HWND game, HWND volatile* namePanel) : namePanel_(namePanel), game_(game) {
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSW window{};
     window.lpfnWndProc = WindowProc;
@@ -995,12 +1007,13 @@ TimelineWindow::TimelineWindow(HWND game) : game_(game) {
     window.lpszClassName = timelineClass;
     if (RegisterClassW(&window) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
         window_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-                                  timelineClass, ui::Text(L"Vice City TAS timeline", L"《罪恶都市》TAS 时间轴"), WS_POPUP, 0, 0,
+                                  timelineClass, ui::Text(L"Vice City TAS timeline", L"《罪恶都市》TAS 时间轴"), WS_POPUP | WS_CLIPCHILDREN, 0, 0,
                                   timelineWidth, timelineHeight, nullptr, nullptr, instance, this);
     }
 }
 
 TimelineWindow::~TimelineWindow() {
+    EndRename(false);
     if (window_) {
         RegisterShortcuts(false);
         DestroyWindow(window_);
@@ -1020,24 +1033,86 @@ void TimelineWindow::RegisterShortcuts(bool registerKeys) {
     }
 }
 
+void TimelineWindow::BeginRename(LONG frame) {
+    if (editor_ || !CanRename(state_, frame)) return;
+    editingFrame_ = frame;
+    editingAlternate_ = ViewedAlternate(state_.hasAlternate);
+    const auto it = state_.names.find(frame);
+    editor_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", it == state_.names.end() ? L"" : it->second.c_str(),
+        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | ES_NOHIDESEL, 14, 298, 426, 27,
+        window_, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!editor_) {
+        SetForegroundWindow(game_);
+        Notice(ui::Text(L"Cannot open the name field.", L"无法打开名称输入框。"));
+        return;
+    }
+    RegisterShortcuts(false);
+    SendMessageW(editor_, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+    SendMessageW(editor_, EM_SETLIMITTEXT, checkpointNameLimit, 0);
+    if (namePanel_) InterlockedExchangePointer(reinterpret_cast<void* volatile*>(namePanel_), window_);
+    std::printf("checkpoint name editor open frame=%ld\n", frame);
+    std::fflush(stdout);
+    SendMessageW(editor_, EM_SETSEL, 0, -1);
+
+    Notice(ui::Text(L"Enter saves, Esc cancels.", L"回车保存，Esc 取消。"));
+    InvalidateRect(window_, nullptr, FALSE);
+}
+
+void TimelineWindow::EndRename(bool commit) {
+    if (!editor_) return;
+    wchar_t buf[checkpointNameLimit + 1]{};
+    GetWindowTextW(editor_, buf, static_cast<int>(std::size(buf)));
+    if (namePanel_) InterlockedExchangePointer(reinterpret_cast<void* volatile*>(namePanel_), nullptr);
+    DestroyWindow(std::exchange(editor_, nullptr));
+    std::printf("checkpoint name editor %s frame=%ld\n", commit ? "save" : "cancel", editingFrame_);
+    std::fflush(stdout);
+    Notice({});
+    if (commit) {
+        std::wstring name(buf);
+        for (auto& c : name) if (c < 32) c = L' ';
+        name.erase(0, name.find_first_not_of(L' '));
+        name.erase(name.find_last_not_of(L' ') + 1);
+        if (!name.empty() && IS_HIGH_SURROGATE(name.back())) name.pop_back();
+        request_ = TimelineRequest{TimelineAction::Rename, editingFrame_, {}, editingAlternate_, name};
+    }
+    InvalidateRect(window_, nullptr, FALSE);
+}
+
 void TimelineWindow::Pump() {
     if (!window_)
         return;
     MSG message;
-    while (PeekMessageW(&message, window_, 0, 0, PM_REMOVE))
+    while (PeekMessageW(&message, window_, 0, 0, PM_REMOVE)) {
+        if (editor_ && message.hwnd == editor_ && message.message == WM_KEYDOWN) {
+            if (message.wParam == VK_RETURN || message.wParam == VK_ESCAPE) {
+                EndRename(message.wParam == VK_RETURN);
+                continue;
+            }
+            if (message.wParam == 'A' && GetKeyState(VK_CONTROL) < 0) {
+                SendMessageW(editor_, EM_SETSEL, 0, -1);
+                continue;
+            }
+        }
+        TranslateMessage(&message);
         DispatchMessageW(&message);
+    }
 }
 
 void TimelineWindow::Update(TimelineWindowState state, const std::optional<RECT>& bounds, bool foreground) {
     if (!window_)
         return;
     const bool changed = state != state_;
+    if (state.checkpoints.size() > state_.checkpoints.size()) {
+        const auto it = std::find(state.checkpoints.begin(), state.checkpoints.end(), state.selected);
+        if (it != state.checkpoints.end()) checkpointPage_ = (it - state.checkpoints.begin()) / checkpointsPerPage;
+    }
     state_ = std::move(state);
+    if (editor_ && (!bounds || !foreground || !CanRename(state_, editingFrame_))) EndRename(false);
     checkpointPage_ = (std::min)(checkpointPage_, state_.checkpoints.empty() ? std::size_t{} :
         (state_.checkpoints.size() - 1) / checkpointsPerPage);
     if (GetCapture() != window_)
         PositionTool(window_, SavedPanelBounds(bounds, L"Timeline"), foreground, bounds_, visible_, topmost_);
-    RegisterShortcuts(visible_ && foreground && state_.seekingEnabled);
+    RegisterShortcuts(!editor_ && visible_ && foreground && state_.seekingEnabled);
     if (!visible_ || !foreground)
         request_.reset();
     if (changed && visible_)
@@ -1070,8 +1145,22 @@ std::optional<TimelineRequest> TimelineWindow::TakeRequest() {
 
 void TimelineWindow::Click(POINT point) {
     const auto selected = SelectedFrame(state_.current, state_.length);
-    if (!visible_ || GetForegroundWindow() != game_ || state_.retaking)
+    if (editor_) {
+        if (PtInRect(&confirmName, point)) EndRename(true);
+        else if (PtInRect(&cancelName, point)) EndRename(false);
+
         return;
+    }
+    if (!visible_ || state_.retaking) return;
+    if (GetForegroundWindow() == game_ && PtInRect(&renameButton, point) && CanRename(state_, selected)) {
+        BeginRename(selected);
+        return;
+    }
+    if (GetForegroundWindow() != game_) {
+        SetForegroundWindow(game_);
+        Notice(ui::Text(L"Game refocused. Click again.", L"已切回游戏，请再次点击。"));
+        return;
+    }
     const bool alternate = ViewedAlternate(state_.hasAlternate);
     if ((state_.recording && PtInRect(&recordButton, point)) || (state_.reviewing && PtInRect(&reviewButton, point))) {
         request_ = TimelineRequest{TimelineAction::Stop, 0, {}};
@@ -1119,7 +1208,8 @@ void TimelineWindow::Click(POINT point) {
         const auto cell = CheckpointCell(i - first);
         if (PtInRect(&cell, point)) {
             selection_ = state_.checkpoints[i];
-            Notice({});
+            const auto it = state_.names.find(*selection_);
+            Notice(it == state_.names.end() ? L"" : it->second);
             return;
         }
     }
@@ -1157,6 +1247,21 @@ LRESULT CALLBACK TimelineWindow::WindowProc(HWND window, UINT message, WPARAM wP
     auto* timeline = reinterpret_cast<TimelineWindow*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     switch (message) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_APP + 291:
+        if (timeline && timeline->editor_ && GetForegroundWindow() == timeline->game_) {
+            const HWND box = timeline->editor_;
+            if (lParam == WM_CHAR) {
+                if (wParam == VK_RETURN || wParam == VK_ESCAPE) timeline->EndRename(wParam == VK_RETURN);
+                else if (wParam == 1) SendMessageW(box, EM_SETSEL, 0, -1);
+                else if (wParam == 22) SendMessageW(box, WM_PASTE, 0, 0);
+                else if (wParam == VK_BACK || wParam >= 32) SendMessageW(box, WM_CHAR, wParam, 0);
+            } else if (lParam == WM_KEYDOWN && (wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_DELETE))
+                SendMessageW(box, WM_KEYDOWN, wParam, 0);
+        }
+        return 0;
+    case WM_CLOSE:
+        if (timeline && timeline->editor_) timeline->EndRename(false);
+        return 0;
     case WM_ERASEBKGND: return 1;
     case WM_HOTKEY:
         if (timeline && timeline->state_.seekingEnabled) {
@@ -1175,6 +1280,100 @@ LRESULT CALLBACK TimelineWindow::WindowProc(HWND window, UINT message, WPARAM wP
             PaintPanel(window, dc, [&](HDC surfaceDC) {
                 DrawTimeline(surfaceDC, timeline->state_, timeline->notice_,
                     timeline->ViewedAlternate(timeline->state_.hasAlternate), timeline->checkpointPage_);
+                if (timeline->editor_) {
+                    Fill(surfaceDC, confirmName, border);
+                    Fill(surfaceDC, cancelName, border);
+                    SetBkMode(surfaceDC, TRANSPARENT);
+                    Label(surfaceDC, confirmName, ui::Text(L"Save", L"保存"), accent, DT_CENTER);
+                    Label(surfaceDC, cancelName, ui::Text(L"Cancel", L"取消"), text, DT_CENTER);
+                    Fill(surfaceDC, {14, 268, timelineWidth - 14, 297}, background);
+                    auto hint = std::to_wstring(timeline->editingFrame_) +
+                        ui::Text(L"    Enter saves · Esc cancels · Clear to remove name", L"    回车保存 · Esc 取消 · 清空可删除名称");
+                    SetBkMode(surfaceDC, TRANSPARENT);
+                    Label(surfaceDC, {14, 268, timelineWidth - 14, 297}, hint.c_str(), accent, DT_CENTER);
+                }
+            });
+        EndPaint(window, &paint);
+        return 0;
+    }
+    }
+    return DefWindowProcW(window, message, wParam, lParam);
+}
+
+TrafficHud::TrafficHud() {
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    WNDCLASSW window{};
+    window.lpfnWndProc = WindowProc;
+    window.hInstance = instance;
+    window.lpszClassName = L"VcTasTraffic";
+    if (!RegisterClassW(&window) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+        return;
+    // A layered window passes pointer events through even when it falls back over the game.
+    window_ = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_APPWINDOW | WS_EX_LAYERED,
+        L"VcTasTraffic", ui::Text(L"Vice City TAS traffic", L"《罪恶都市》TAS 车流监视"),
+        WS_POPUP, 0, 0, 400, 320, nullptr, nullptr, instance, this);
+    if (window_)
+        SetLayeredWindowAttributes(window_, 0, 255, LWA_ALPHA);
+}
+
+TrafficHud::~TrafficHud() {
+    if (window_)
+        DestroyWindow(window_);
+}
+
+void TrafficHud::Update(std::vector<std::wstring> lines, bool visible) {
+    if(!window_) return;
+    RECT area{};
+    SystemParametersInfoW(SPI_GETWORKAREA,0,&area,0);
+    const LONG height=static_cast<LONG>(lines.size())*21+22;
+    std::optional<RECT> placement;
+    if(visible) placement=RECT{area.left+10,area.top+50,area.left+410,area.top+50+height};
+    if(GetCapture()!=window_)
+        PositionTool(window_,SavedPanelBounds(placement,L"Traffic"),true,bounds_,visible_,topmost_);
+    if(lines!=lines_) {
+        lines_=std::move(lines);
+        InvalidateRect(window_,nullptr,FALSE);
+    }
+    MSG message;
+    while (PeekMessageW(&message, window_, 0, 0, PM_REMOVE))
+        DispatchMessageW(&message);
+}
+
+LRESULT CALLBACK TrafficHud::WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (HandlePanelDrag(window, message, lParam, L"Traffic"))
+        return 0;
+    switch (message) {
+    case WM_NCCREATE: {
+        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        break;
+    }
+    case WM_NCHITTEST: {
+        RECT rect{};
+        GetWindowRect(window, &rect);
+        const auto y = static_cast<short>(HIWORD(lParam));
+        return y >= rect.top && y < rect.top + 32 ? HTCLIENT : HTTRANSPARENT;
+    }
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        const auto* hud = reinterpret_cast<const TrafficHud*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        PAINTSTRUCT paint{};
+        const auto dc = BeginPaint(window, &paint);
+        if (hud && dc)
+            PaintPanel(window, dc, [&](HDC surfaceDC) {
+                RECT area{};
+                GetClientRect(window,&area);
+                Fill(surfaceDC,area,background);
+                SetBkMode(surfaceDC,TRANSPARENT);
+                auto old=SelectObject(surfaceDC,GetStockObject(DEFAULT_GUI_FONT));
+                LONG y=9;
+                for(size_t i=0;i<hud->lines_.size();++i,y+=21) {
+                    if(i==0 || i==4 || i==8) Fill(surfaceDC,{6,y,area.right-6,y+21},surface);
+                    Label(surfaceDC,{14,y,area.right-12,y+21},hud->lines_[i].c_str(),
+                        i==0 || i==4 || i==8 ? accent : text);
+                }
+                SelectObject(surfaceDC,old);
             });
         EndPaint(window, &paint);
         return 0;

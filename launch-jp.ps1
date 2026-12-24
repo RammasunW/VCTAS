@@ -11,6 +11,7 @@ param(
     [ValidateRange(-32768, 32767)][int] $GameWindowY,
     [switch] $Control,
     [switch] $PrepareOnly,
+    [switch] $TrafficMonitor,
     [switch] $ShowReplayPanels,
     [switch] $AssistedReplay,
     [switch] $ExpandedAddressSpace,
@@ -44,6 +45,7 @@ param(
     [switch] $PreviewWithoutBlur,
     [switch] $PreviewWithoutFade,
     [switch] $Retake,
+    [ValidateRange(1,99999)] [int] $ReplayCheckpoint,
     [switch] $TraceMission,
     [switch] $ConstantRng,
     [switch] $NoRestore,
@@ -65,6 +67,7 @@ param(
     [ValidateRange(1, 1000)]
     [int] $TraceStreamingIO,
     [switch] $AllowUserSettingsChange,
+    [switch] $RecordedActions,
     [switch] $AllowPluginChanges
 )
 
@@ -259,6 +262,9 @@ if ($ConstantRng -and ($RetailReplayTest -or $OpeningTest)) {
 }
 if ($ConstantRng -and ($Movie -or $Draft)) {
     Write-Warning 'Constant RNG reseeds the game generator, so recorded RNG digests will mismatch on replay. Use this only to probe determinism, not to verify a movie.'
+}
+if ($ReplayCheckpoint -and (!$Movie -or $Retake -or $PreviewFrame -or !$BatchFrames -or $FromFrameZero)) {
+    throw 'ReplayCheckpoint requires a batched movie replay.'
 }
 if ($PreviewFrame -and !$Draft -and !$Movie) {
     throw 'Use -PreviewFrame with -Draft or with a timed -Movie replay.'
@@ -456,7 +462,31 @@ foreach ($name in 'gta_vc.set', 'SpeedrunSilentPatchVC.WindowedMode.ini') {
         $settingsChanged += $name
     }
 }
-if ($settingsChanged.Count) {
+$bindingProfile=$null
+if($RecordedActions -or $RecordMovie -or $openingRetake){
+    . "$PSScriptRoot\binding-profile.ps1"
+    try {
+        $bindingProfile=Get-BindingProfile (Join-Path $settingsRoot 'gta_vc.set')
+        if($bindingProfile.Settings -ne $userSettings['gta_vc.set']){throw 'Settings changed during launch'}
+    }catch{if($RecordedActions){throw};$bindingProfile=$null}
+}
+if($RecordedActions){
+    if(!$Movie -or $Draft){throw 'Select an exported movie.'}
+    $expectedSettings=(Get-Content -LiteralPath $sourceConfiguration -Raw|ConvertFrom-Json).UserSettings.'gta_vc.set'
+    if(!$expectedSettings){throw 'Missing source settings hash'}
+    if($bindingProfile.Settings -ne $expectedSettings){
+        $ref=$null
+        foreach($sidecar in @((Join-Path $sourceRun 'binding-profile.json'),(Join-Path $PSScriptRoot 'binding-reference.json'))){
+            if(Test-Path -LiteralPath $sidecar -PathType Leaf){
+                $ref=Get-Content -LiteralPath $sidecar -Raw|ConvertFrom-Json
+                if($ref.Settings -eq $expectedSettings){break}
+            }
+        }
+        if(!$ref -or $ref.Settings -ne $expectedSettings){throw 'Missing binding-profile.json for these original settings. See README.'}
+        Confirm-BindingProfile $ref $bindingProfile $expectedSettings
+    }else{$ref=$bindingProfile}
+}
+if ($settingsChanged.Count -and !$RecordedActions) {
     $settingsMessage = "User settings differ from the source run for $($settingsChanged -join ', '). Keep the original game resolution."
     if ($replayMovie -and !$AllowUserSettingsChange) {
         throw "$settingsMessage Use -AllowUserSettingsChange to try replay with the current settings."
@@ -517,6 +547,19 @@ $manifest = [ordered]@{
     CheckpointLoader = $(if ($VirtualizedLoader) { 'Virtualized' } else { 'Current' })
     SavestateFiles = [ordered]@{}
     SavestateWindowed = [bool]$windowed
+}
+if($RecordedActions -and $Retake){
+    [byte[]]$buf=New-Object byte[] 1408
+    $null=Get-BindingProfile (Join-Path $settingsRoot 'gta_vc.set') -LiveTable $buf
+    [IO.File]::WriteAllBytes("$runDirectory\local-controls.bin",$buf)
+}
+if($RecordedActions){
+    $manifest.RecordedActions=$true
+    $manifest.SourceSettingsSHA256=$expectedSettings
+    $manifest.BindingsChanged=($expectedSettings -ne $bindingProfile.Settings)
+    $ref|ConvertTo-Json|Set-Content -LiteralPath "$runDirectory\binding-profile.json" -Encoding ascii
+}elseif($bindingProfile -and !$Movie){
+    $bindingProfile|ConvertTo-Json|Set-Content -LiteralPath "$runDirectory\binding-profile.json" -Encoding ascii
 }
 if ($experimentalPatches) {
     $manifest.ExperimentalOptionalPatches = $true
@@ -716,6 +759,11 @@ if ($sourceRun) {
         $sourceMovie = if ($Draft) { $Draft } else { Join-Path $sourceRun $Movie }
         $stagedMovie = Join-Path $runDirectory 'movie-input.vctas'
         Copy-Item -LiteralPath $sourceMovie -Destination $stagedMovie
+        if($RecordedActions){
+            $audit=& "$PSScriptRoot\build\binding-audit.exe" $stagedMovie
+            if($LASTEXITCODE -ne 0 -or !$audit){throw 'Movie does not contain valid recorded pad input'}
+            $audit|Set-Content -LiteralPath "$runDirectory\binding-audit.txt" -Encoding ascii
+        }
         $sourceClips = Join-Path $sourceRun 'retail-clips'
         if (Test-Path -LiteralPath $sourceClips -PathType Container) {
             $clips = @(Get-ChildItem -LiteralPath $sourceClips -File | Where-Object {
@@ -768,9 +816,13 @@ if ($sourceRun) {
             $manifest.PreviewWithoutBlur = $true
             Set-Content -LiteralPath (Join-Path $runDirectory 'preview-without-blur.v1') -Value 'VCTASJP-PREVIEW-BLUR1' -Encoding Ascii
         }
-        if ($Retake) {
-            $manifest.Retake = $true
+        if ($Retake -or $ReplayCheckpoint) {
+            if ($Retake) { $manifest.Retake = $true }
             Copy-Item -LiteralPath $sourceCheckpoint -Destination (Join-Path $runDirectory 'checkpoint.v1')
+            $timelineNames = $sourceMovie + '.names.v1'
+            if ((Test-Path -LiteralPath $timelineNames -PathType Leaf) -and (Get-Item -LiteralPath $timelineNames).Length -le 20000096) {
+                Copy-Item -LiteralPath $timelineNames -Destination (Join-Path $runDirectory 'timeline-names-import.v1')
+            }
             $timelineCheckpoints = $sourceMovie + '.checkpoints.v1'
             if (Test-Path -LiteralPath $timelineCheckpoints -PathType Leaf) {
                 if ((Get-Item -LiteralPath $timelineCheckpoints).Length -le 800096) {
@@ -791,6 +843,7 @@ if ($sourceRun) {
                     $pointIndex.Add($points[0])
                     foreach ($point in ($points | Select-Object -Skip 1)) {
                         if ($point -cnotmatch '^[1-9][0-9]{0,5} ([0-9a-f]{64})$') { continue }
+                        if ($ReplayCheckpoint -and !$point.StartsWith("$ReplayCheckpoint ")) { continue }
                         $hash = $Matches[1]
                         $snapshot = Join-Path $sourceRun "checkpoint-snapshots\$hash.sast"
                         $pointMetadata = Join-Path $sourceRun "checkpoint-snapshots\$hash.v1"
@@ -812,7 +865,15 @@ if ($sourceRun) {
                     }
                 }
             }
-            Set-Content -LiteralPath (Join-Path $runDirectory 'retake.v1') -Value 'VCTASJP-RETAKE1' -Encoding Ascii
+            if ($Retake) {
+                Set-Content -LiteralPath (Join-Path $runDirectory 'retake.v1') -Value 'VCTASJP-RETAKE1' -Encoding Ascii
+            } else {
+                if (!(Test-Path -LiteralPath (Join-Path $runDirectory 'timeline-snapshots-import.v1'))) {
+                    throw 'Replay checkpoint missing or from a different movie. Refresh the library.'
+                }
+                $manifest.ReplayCheckpoint = $ReplayCheckpoint
+                Set-Content -LiteralPath (Join-Path $runDirectory 'replay-checkpoint.v1') -Value $ReplayCheckpoint -Encoding Ascii
+            }
         }
         if ($TraceStreamingFrame) {
             $manifest.TraceStreamingFrame = $TraceStreamingFrame
@@ -915,6 +976,11 @@ if ($NoRestore) {
 if ($NoDonorRestore) {
     $manifest.NoDonorRestore = $true
     Set-Content -LiteralPath (Join-Path $runDirectory 'no-donor.v1') -Value 'VCTASJP-NO-DONOR1' -Encoding Ascii
+}
+if ($TrafficMonitor) {
+    $manifest.TrafficMonitor = $true
+    Set-Content -LiteralPath (Join-Path $runDirectory 'traffic.v1') -Value 'VCTASJP-TRAFFIC1' -Encoding Ascii
+    Copy-Item -LiteralPath (Join-Path $gameRoot 'data\default.ide') -Destination (Join-Path $runDirectory 'traffic-models.ide')
 }
 if ($TraceScriptCommands) {
     $manifest.TraceScriptCommands = $true

@@ -28,7 +28,29 @@ struct Live{
         CloseHandle(snap);return h!=nullptr;
     }
 } live;
+#include "../pcj_feed.h"
 Frame frame;
+PcjSample pcj{};
+bool linked=false;
+void ReadPcj(){
+    linked=false;
+    if(live.layout==&intlLayout) return;
+    HANDLE m=OpenFileMappingW(FILE_MAP_READ,FALSE,PcjName(GetProcessId(live.h)).c_str());
+    if(!m)return;
+    if(auto b=static_cast<const PcjBus*>(MapViewOfFile(m,FILE_MAP_READ,0,0,sizeof(PcjBus)))){
+        LONG seq=b->serial;
+        MemoryBarrier();
+        auto s=b->sample;
+        MemoryBarrier();
+        if(seq && !(seq&1) && seq==b->serial && abs(int(frame.tick-s.tick))<=5){
+            if(s.status && (s.eventTick!=pcj.eventTick || s.status!=pcj.status))
+                ofstream(config.parent_path()/L"RoadView.log",ios::app)<<"PCJ event "<<s.status<<" tick "<<s.eventTick<<" xy "<<s.x<<" "<<s.y<<endl;
+            pcj=s; linked=true;
+        }
+        UnmapViewOfFile(b);
+    }
+    CloseHandle(m);
+}
 bool valid=false,dirty=true,preview=false,panel=false;
 ULONGLONG deadline=0;
 wstring status=L"Waiting for Vice City";
@@ -52,6 +74,21 @@ void paint(HDC dc,RECT rc){
         auto name=frame.driving?world.names[frame.body.model]:string("on foot");
         swprintf_s(buf,L"%hs    %.1f m/s     XYZ   %.1f   %.1f   %.1f     tick %lu   area %lu",name.c_str(),frame.speed.length()*50,p.x,p.y,p.z,frame.tick,frame.area);
         text(line*7,6,buf,white);
+        if(linked){
+            fill({0,h-line*2,w,h-line},RGB(14,26,41));
+            text(12,h-line*2+4,PcjLabel(pcj),mint);
+            for(auto& e:frame.traffic)if(e.model==191){
+                V pt=e.pos;pt.z+=1;
+                auto loc=canvas.cam(pt);
+                if(loc.z<=.25f)continue;
+                auto xy=canvas.project(loc);
+                int x=int(xy.x*w/canvas.w),y=int(xy.y*(h-line*2)/canvas.h)+line;
+                if(x>=0&&x<w&&y>line&&y<h-line*2){
+                    swprintf_s(buf,L"PCJ  %.0fm",(e.pos-p).length());
+                    text(x-26,y-14,buf,RGB(255,230,73));
+                }
+            }
+        }
         if(canvas.outline)for(auto& t:frame.skeleton.list)if(t.candidate){
             V loc=canvas.cam(t.head);if(loc.z<=.25f)continue;
             auto xy=canvas.project(loc);int x=int(xy.x*w/canvas.w),y=int(xy.y*(h-2*line)/canvas.h)+line;
@@ -73,7 +110,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         DWORD tick=0;live(live.layout->tick,tick);
         static ULONGLONG refresh=0;
         if(valid&&tick==frame.tick&&now<refresh)return 0;
-        Frame next;if(next.capture(live,*live.layout)){frame=move(next);
+        Frame next;if(next.capture(live,*live.layout)){frame=move(next);ReadPcj();
             static unsigned samples=0;
             if(!valid||++samples%60==0){
                 ofstream log(config.parent_path()/L"RoadView.log",ios::app);

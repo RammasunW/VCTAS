@@ -21,13 +21,23 @@ cl /nologo /std:c++20 /EHsc /W4 /WX /LD ..\jp_probe.cpp user32.lib /Fe:tas-jp-pr
 if errorlevel 1 goto fail
 cl /nologo /std:c++20 /utf-8 /EHsc /W4 /WX ..\probe_run.cpp ..\probe_control.cpp ..\control_hud.cpp replay.obj user32.lib gdi32.lib bcrypt.lib /Fe:tas-probe.exe /link /STACK:8388608,8388608
 if errorlevel 1 goto fail
-"%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /warnaserror /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /win32manifest:..\recording_launcher.manifest /out:tas-launcher.exe ..\recording_launcher.cs
+"%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /warnaserror /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /win32manifest:..\recording_launcher.manifest /out:tas-launcher.exe ..\recording_launcher.cs ..\tree_ui.cs
 if errorlevel 1 goto fail
 cl /nologo /std:c++20 /utf-8 /O2 /EHsc /W3 ..\road-view\viewer.cpp user32.lib gdi32.lib shell32.lib /Fe:RoadView.exe /link /SUBSYSTEM:WINDOWS /STACK:4194304
 if errorlevel 1 goto fail
 cl /nologo /std:c++20 /utf-8 /EHsc /W4 /WX ..\aim_test.cpp user32.lib gdi32.lib /Fe:aim-test.exe
 if errorlevel 1 goto fail
 aim-test.exe
+if errorlevel 1 goto fail
+cl /nologo /std:c++20 /utf-8 /EHsc /W4 /WX ..\binding-audit.cpp replay.obj bcrypt.lib /Fe:binding-audit.exe
+if errorlevel 1 goto fail
+cl /nologo /std:c++20 /utf-8 /EHsc /W4 /WX ..\test_camera.cpp /Fe:test-camera.exe
+if errorlevel 1 goto fail
+test-camera.exe
+if errorlevel 1 goto fail
+cl /nologo /std:c++20 /utf-8 /EHsc /W4 /WX /LD ..\vehicle_probe.cpp user32.lib /Fe:vehicle-probe.dll
+if errorlevel 1 goto fail
+cl /nologo /DPCJ_SEARCH /std:c++20 /utf-8 /EHsc /W4 /WX ..\tree_control.cpp probe_run.obj control_hud.obj replay.obj user32.lib gdi32.lib bcrypt.lib /Fe:tree-test.exe /link /STACK:8388608,8388608
 if errorlevel 1 goto fail
 copy /y ..\recording_launcher.config tas-launcher.exe.config >nul
 if errorlevel 1 goto fail

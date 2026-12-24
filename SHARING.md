@@ -22,16 +22,33 @@ The tested JP `gta-vc.exe` SHA-256 is `D3415027499D15589A33FEF4ACDE90B940D17FD6D
 | `GTAVC-Savestates.exe` | `4D9FC44AF857E34D1659C25C23A9DD564AE8A725F820CE8116640A64BDAE6806` |
 | `savestate.dll` | `99B6C0EDD7F50B5D03C86C359A0884D24362E8854D6219F0492A934F8CB3E8E3` |
 
-## RC2 · Replay with original fades
+## RC3 · Editing and replay
+
+- **Name checkpoints.** Freeze, select an existing checkpoint on the timeline and click **Name / Rename**. Enter saves and Esc cancels. Export the take to keep the names. In the launcher, paste a run folder or its parent, select the take, then choose a checkpoint by frame and name. **Replay** needs a saved snapshot for a direct jump. In **Retake from frame**, the checkpoint sets the target frame. A marker alone may require replaying from an earlier snapshot. Keep the entire run folder, including the names, checkpoint indexes and snapshots.
+- **Mouse.** Press **End** with the game focused. When unlocked, the pointer is visible inside the window and desktop movement no longer turns the camera. Lock again to aim. Recorded mouse deltas still play normally.
+- **Traffic.** Enable **Traffic and RNG monitor** to see loaded models, possible PCJ draws and actual insertions. Road View can show PCJ distances. A model draw may fail placement. See [Traffic notes](TRAFFIC.md). **Find vehicle** requires two separately authorized experimental loaders, absent from the public ZIP. The local experiment tries 25–2,000 input variations with up to four camera gestures and checks candidates from frame zero. It never forces a spawn.
+- **Road View.** Tommy’s teal skeleton now draws over vehicles, even with other pedestrians hidden. Keep the game focused during recording.
+
+### Retake with different controls
+
+1. Start with an exported JP take. For **Replay** or **Verify in background**, select **Recorded actions (bindings only)** if your controls differ. Keep resolution, sensitivity and other settings unchanged. The check compares all bytes after the binding table, so even unrelated saved preferences can block it.
+2. For **Retake from frame**, enable **Use my bindings at retake**. Freeze with Insert in gameplay. If waiting for a restore, use F8 then F9. Wait for the target before entering new inputs. Checkpoint loading restores the author’s controls. RC3 reapplies the local controls at takeover and after subsequent restores while editing. The input panel still shows the original keys for recorded frames.
+3. Export and verify the new take from frame zero. A local mixed-binding test replayed 1,073 frames with zero differences. Long runs, custom plugins, menus and raw-key shortcuts still need testing. **Allow changed game settings** is broader and does not itself switch bindings.
+
+New recordings made with supported JP v3 settings include `binding-profile.json`. Keep it beside the movie. For an older export, the author can run `.\export-binding-profile.ps1 -RunFolder "D:\Runs\MyTake" -SettingsFile "D:\Backup\gta_vc.set"` from the package root. The file must match the original movie configuration. Only hashes and layout information are exported. If the original settings are unavailable, the bindings-only check cannot validate a different setup.
+
+## RC3 · Replay with original fades
 
 1. Add the exported run folder and select the take. Choose **Verify in background** first, then set **Frame** to the last frame. Changing modes resets the target to 300 or less.
-2. Clear **See through fades** for the original overlay. For a movie recorded with the preview, RC2 keeps the extra rendering and isolated draw RNG while displaying the retail fade. Keep the run manifest and fade marker files with the movie. A legacy export missing both may replay differently. Turning the preview on for a movie recorded without it can still change results.
+2. Clear **See through fades** for the original overlay. For a movie recorded with the preview, RC3 keeps the extra rendering and isolated draw RNG while displaying the retail fade. Keep the run manifest and fade marker files with the movie. A legacy export missing both may replay differently. Turning the preview on for a movie recorded without it can still change results.
 3. Keep **Use recording RNG recovery** off for strict checks. For assisted playback, enable it and keep the matching recovery profile beside the movie. Check the control log for RECOVERY lines and the final frame count.
 4. Use windowed mode. Launch and keep focus until the launcher says you can switch apps. Keep the recording resolution. Background verification starts from the initial snapshot and skips later checkpoints.
 
-The prior Fade Lab build completed 86,355 frames with original fades, d3d8to9, expanded address space and the experimental loader. All 25 RNG corrections matched the native D3D8 baseline. That was assisted playback. The public RC2 package uses your original provider and needs independent full-run verification.
+The prior Fade Lab build completed 86,355 frames with original fades, d3d8to9, expanded address space and the experimental loader. All 25 RNG corrections matched the native D3D8 baseline. That was assisted playback. The public RC3 package uses your original provider and needs independent full-run verification.
 
-The packaged tools passed the first 300 frames with the matching local provider. If savestate.dll differs, select a trusted provider folder matching the movie in Settings. Never run a DLL supplied in an untrusted recording.
+**RC3 test coverage.** The RC3 controller matched 300 frames with the original provider and an existing local probe. Two fresh extractions on the test PC failed to attach with Windows error 126 before playback. Keep a working installation. If startup fails, check the run’s control-*.err and confirm that you extracted the complete ZIP including build/tas-jp-probe.dll. Clean-install playback remains unverified.
+
+If savestate.dll differs, select a trusted provider folder matching the movie in Settings. Never run a DLL supplied in an untrusted recording.
 
 ### Optional expanded address space
 
@@ -52,7 +69,7 @@ The packaged tools passed the first 300 frames with the matching local provider.
 
 Road View uses its own Direct3D 11 device independently of the game's D3D8 or D3D9 setting. The footer shows D3D11 or CPU. On failure it falls back to software and writes Renderer.log. Create an empty software.flag next to RoadView.exe before starting to force software rendering. Remove it to retry the GPU.
 
-Tommy appears as a teal skeleton on foot when bone data is valid, otherwise as a simple marker. P toggles other pedestrians. The area number selects local collision geometry automatically. The mansion, North Point Mall and Malibu Club were checked on JP snapshots. Use Tab for overhead view if a wall blocks the camera. Geometry is approximate and transitions can briefly show the exterior.
+Tommy appears as a teal skeleton on foot and inside vehicles when bone data is valid, otherwise as a simple marker. P toggles other pedestrians. The area number selects local collision geometry automatically. The mansion, North Point Mall and Malibu Club were checked on JP snapshots. Use Tab for overhead view if a wall blocks the camera. Geometry is approximate and transitions can briefly show the exterior.
 
 **One-frame aim assist (JP only).** Use a windowed game. Freeze during manual recording or after a retake has finished seeking. Hold the sniper scope or first-person rifle view and let the camera settle. Zoom before aiming.
 

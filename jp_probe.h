@@ -917,6 +917,25 @@ struct FadePreviewSample {
     bool sampled, fading, cutscene, splash, black, movementReady, showedWorld, hidOverlay;
 };
 
+struct TrafficEvent {
+    DWORD site, draw, seed;
+    int value, rating, model;
+    float x,y;
+};
+struct TrafficFrame {
+    DWORD timer, seed, draws, reseeds, traffic, path, audio, stream, dropped, events;
+    int roadDraws, bikeThreshold;
+    DWORD pcjStarts;
+    bool zoneKnown;
+    bool snapshot;
+    int cooldown, requests[11], bikeClass, bikeCount, candidates[25];
+    BYTE states[107];
+    TrafficEvent log[96];
+};
+struct TrafficFeed {
+    volatile LONG enabled, hooks, written, read, lost;
+    TrafficFrame frames[64];
+};
 struct Report {
     HWND verificationWindow;
     volatile LONG verificationGuard, backgroundFrames, focusLosses;
@@ -1027,10 +1046,15 @@ struct Report {
     ScriptCommandList scriptCommandList[scriptCommandLists];
     volatile LONG scriptCommandCalls;
     volatile LONG scriptCommandHookMask;
+    HWND pointerWindow;
+    volatile LONG pointerMode; // 0 unmanaged, 1 free, 2 locked
+    volatile LONG discardPointerDelta;
+    HWND volatile namePanel;
+    TrafficFeed traffic;
 };
 
 inline void MappingName(wchar_t (&name)[64], DWORD pid) {
-    swprintf_s(name, L"Local\\VcTasJpProbe67-%lu", pid);
+    swprintf_s(name, L"Local\\VcTasJpProbe71-%lu", pid);
 }
 inline LONG Read(volatile LONG& value) {
     return InterlockedCompareExchange(&value, 0, 0);

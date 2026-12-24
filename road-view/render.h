@@ -181,9 +181,14 @@ struct Canvas{
             auto& t=*it;Color color=t.candidate?0xffdf55:0xff6992;
             bones(t,color,0,t.candidate?4:2);
         }
-        if(!frame.driving&&frame.skeleton.playerPose){
+        // Draw after both backends have composited the vehicle, independent of NPC outlines.
+        if(frame.skeleton.playerPose){
             bones(frame.skeleton.tommy,0x092b38,3,7);
             bones(frame.skeleton.tommy,0x30ffcc,1,5);
+        }else if(frame.driving){
+            // No valid animation matrices. Mark the player origin without inventing a pose.
+            line(frame.player.pos,frame.player.pos,0x092b38,5);
+            line(frame.player.pos,frame.player.pos,0x30ffcc,3);
         }
     }
 };
