@@ -3,7 +3,7 @@ int NearestRoad(float x,float y,float z,int n){
     float best=1e8f;
     int found=-1;
     for(int i=0;i<n;i++){
-        DWORD u=0x9b3e6c+20*i;
+        DWORD u=vc::A(0x9b3e6c)+20*i;
         if(ReadGlobal<BYTE>(u+17)&1)continue;
         float cost=std::abs(x-ReadGlobal<short>(u+4)*.125f)+std::abs(y-ReadGlobal<short>(u+6)*.125f)+3*std::abs(z-ReadGlobal<short>(u+8)*.125f);
         if(cost<best){best=cost;found=i;}
@@ -24,12 +24,12 @@ int Route(int src,int dst,int n){
     while(top){
         int a=todo[--top];
         queued[a]=false;
-        DWORD u=0x9b3e6c+20*a;
+        DWORD u=vc::A(0x9b3e6c)+20*a;
         for(int j=0;j<(ReadGlobal<BYTE>(u+16)&15);j++){
             int k=ReadGlobal<short>(u+12)+j;
             if(k<0||k>=20400)continue;
-            int b=ReadGlobal<WORD>(0x9ee7ec+2*k)&16383;
-            int c=cost[a]+ReadGlobal<BYTE>(0x9b3e6c+0x448e0+k);
+            int b=ReadGlobal<WORD>(vc::A(0x9ee7ec)+2*k)&16383;
+            int c=cost[a]+ReadGlobal<BYTE>(vc::A(0x9b3e6c)+0x448e0+k);
             if(b>=n||c>=cost[b])continue;
             cost[b]=BYTE(c);
             if(!queued[b]){queued[b]=true;todo[top++]=b;}
@@ -42,7 +42,7 @@ int Route(int src,int dst,int n){
 struct RoadQuery {float x,y,dx,dy,radius,angle; DWORD front,allow,tick;};
 thread_local RoadQuery roadQuery[4];
 void CaptureQuery(const BYTE* p) {
-    DWORD t=ReadGlobal<DWORD>(jp::frameCounter);
+    DWORD t=ReadGlobal<DWORD>(vc::A(jp::frameCounter));
     auto& q=roadQuery[t%4];
     std::memcpy(&q,p,24);
     q.front=p[24]; q.allow=p[44]; q.tick=t;
@@ -58,12 +58,12 @@ void PredictPlacement(DWORD tick,DWORD seed,int d,int start) {
     if(!body)body=player;
     float x=ReadField<float>(body,52),y=ReadField<float>(body,56),z=ReadField<float>(body,60);
     if(std::abs(x-q.x)>25 || std::abs(y-q.y)>25)return;
-    int n=ReadGlobal<int>(0x9b3e6c+0x537f4);
+    int n=ReadGlobal<int>(vc::A(0x9b3e6c)+0x537f4);
     if(n<=0||n>9600)return;
     while(d-->0)RollCopy(seed);
     for(int attempt=1;attempt<=500;attempt++){
         int a=int(RollCopy(seed)>>3)%n;
-        DWORD u=0x9b3e6c+20*a;
+        DWORD u=vc::A(0x9b3e6c)+20*a;
         int flags=ReadGlobal<BYTE>(u+16);
         if(!q.allow && (flags&32))continue;
         float ax=ReadGlobal<short>(u+4)*.125f,ay=ReadGlobal<short>(u+6)*.125f;
@@ -74,9 +74,9 @@ void PredictPlacement(DWORD tick,DWORD seed,int d,int start) {
         for(int j=0;j<(flags&15);j++){
             int k=ReadGlobal<short>(u+12)+j;
             if(k<0||k>=20400)continue;
-            int b=ReadGlobal<WORD>(0x9ee7ec+2*k)&16383;
+            int b=ReadGlobal<WORD>(vc::A(0x9ee7ec)+2*k)&16383;
             if(b>=n)continue;
-            DWORD v=0x9b3e6c+20*b;
+            DWORD v=vc::A(0x9b3e6c)+20*b;
             if(!q.allow && (ReadGlobal<BYTE>(v+16)&32))continue;
             float bx=ReadGlobal<short>(v+4)*.125f,by=ReadGlobal<short>(v+6)*.125f;
             float sb=std::hypot(bx-x,by-y)-q.radius*(boat?1.5f:1.f);
@@ -86,10 +86,10 @@ void PredictPlacement(DWORD tick,DWORD seed,int d,int start) {
             if(!dist || (((px-x)*q.dx+(py-y)*q.dy>q.angle*dist)!=bool(q.front)))continue;
             float dz=z-(ReadGlobal<short>(u+8)*(1-t)+ReadGlobal<short>(v+8)*t)*.125f;
             int cap=(std::min)(ReadGlobal<BYTE>(u+18)&15,ReadGlobal<BYTE>(v+18)&15);
-            int link=ReadGlobal<short>(0x9fd6fc+2*k);
+            int link=ReadGlobal<short>(vc::A(0x9fd6fc)+2*k);
             int lanes=-1;
             if(link>=0 && link<3600){
-                DWORD l=0x9e3058+link*12;
+                DWORD l=vc::A(0x9e3058)+link*12;
                 lanes=(ReadGlobal<BYTE>(l+4)>>(ReadGlobal<short>(l)==b?0:3))&7;
             }
             int route=boat?-1:Route(NearestRoad(x,y,z,n),NearestRoad(px,py,z-dz,n),n);

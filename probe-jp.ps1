@@ -34,10 +34,11 @@ if (!$WaitForWindow) {
     $target = $game[0].Id
 }
 $fingerprint = & (Join-Path $PSScriptRoot 'inspect-exe.ps1') -Path $gamePath
-$expanded = $fingerprint.SHA256 -eq '969114CCD4BF08D23E1D45608F4AA12ED850C450D55754B8F6E986F48924B122' -and
+$expanded = ($fingerprint.SHA256 -in '969114CCD4BF08D23E1D45608F4AA12ED850C450D55754B8F6E986F48924B122',
+    '80F9E0D9C0E4925D63F25FE07382A2AAC508E804E0C96F9051459B2103CCD27A') -and
     $Mode -eq 'control' -and $RunDirectory -and (Test-Path -LiteralPath (Join-Path $RunDirectory 'background-verify.v1')) -and
     (Get-Content -Raw -LiteralPath (Join-Path $RunDirectory 'manifest.json') | ConvertFrom-Json).ExperimentalLargeAddressAware
-if (!$expanded -and $fingerprint.Target -ne 'JP Capcom 2004 reference image') {
+if (!$expanded -and $fingerprint.Target -notin 'JP Capcom 2004 reference image', 'INTL 1.0 reference image') {
     throw "Unsupported executable: $gamePath ($($fingerprint.SHA256))"
 }
 

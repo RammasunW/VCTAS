@@ -28,10 +28,13 @@ $references = foreach ($file in ((@($OpeningReference) + $ExtraOpeningReferences
     $referenceManifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
     if (!$referenceManifest.OpeningTest -or $referenceManifest.OpeningSkipFrame -ne 17 -or
         $referenceManifest.PSObject.Properties['OpeningRetakeFrame'] -or
-        $referenceManifest.GameFiles.'gta-vc.exe' -ne 'D3415027499D15589A33FEF4ACDE90B940D17FD6D47A5B617D791CC361E5AAF8' -or
+        $referenceManifest.GameFiles.'gta-vc.exe' -notin @(
+            'D3415027499D15589A33FEF4ACDE90B940D17FD6D47A5B617D791CC361E5AAF8',
+            '04E4DB72629EAA786FDD182AC224F4FD6D68806F5F4FE5C1FB5F756DC4DA11D7'
+        ) -or
         $referenceManifest.FreshTraceSHA256 -ne '37B1DE4F853694EC44B956BA71329C469F1EFE999DEAE327C13C348441FE55F9' -or
         !(Select-String -LiteralPath $reference -Pattern '^playback frames=300 verified=300 expected=300 error=0$' -Quiet)) {
-        throw "Choose a verified 300-frame JP opening log with the frame-17 skip. Invalid log: $reference"
+        throw "Choose a verified 300-frame JP or INTL opening log with the frame-17 skip. Invalid log: $reference"
     }
     $fixtureManifest = [ordered]@{
         OpeningTest = $true

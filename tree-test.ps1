@@ -10,8 +10,8 @@ if ($BackgroundVerify) { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($f
 $folder = (Resolve-Path -LiteralPath $RunDirectory).Path
 $preparedRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot 'build')).Path
 $allowedRoots = @($preparedRoot, (Join-Path $preparedRoot 'build'))
-if ((Split-Path -Parent $folder) -notin $allowedRoots -or (Split-Path -Leaf $folder) -notmatch '^jp-[0-9a-f]{32}$') {
-    throw 'Use a staged jp run from this test build.'
+if ((Split-Path -Parent $folder) -notin $allowedRoots -or (Split-Path -Leaf $folder) -notmatch '^(?:jp|intl)-(?:[0-9a-f]{32}|[0-9]{8}-[0-9]{6}-[0-9a-f]{8})$') {
+    throw 'Use a staged run from this test build.'
 }
 if (Get-Process gta-vc -ErrorAction SilentlyContinue) { throw 'Vice City is already running.' }
 . "$PSScriptRoot/probe-location.ps1"
@@ -64,7 +64,8 @@ try {
         }
         Start-Sleep -Milliseconds 85
     }
-    $null = WaitLog $log 'lab: state 13 menu 0 time [1-9]' 25
+    $playingState = if ($manifest.GameVersion -eq 'INTL 1.0' -or $manifest.GameTimestamp -eq '504D6947') { 9 } else { 13 }
+    $null = WaitLog $log "lab: state $playingState menu 0 time [1-9]" 25
     Key 45 1
     if ($manifest.FromFrameZero) {
         if (Test-Path (Join-Path $folder 'timeline-snapshots-import.v1')) { throw 'Unexpected archive index.' }

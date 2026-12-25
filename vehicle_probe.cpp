@@ -71,12 +71,31 @@ T ReadGlobal(DWORD address) {
     return ReadField<T>(reinterpret_cast<const BYTE*>(address), 0);
 }
 
+inline bool MatchSig(DWORD jpAddress, const BYTE* jpBytes, const BYTE* intlBytes, std::size_t size) {
+    const auto* expected = vc::IsIntl() ? intlBytes : jpBytes;
+    return std::memcmp(reinterpret_cast<const void*>(vc::A(jpAddress)), expected, size) == 0;
+}
+
+inline bool MatchSigSame(DWORD jpAddress, const BYTE* bytes, std::size_t size) {
+    return std::memcmp(reinterpret_cast<const void*>(vc::A(jpAddress)), bytes, size) == 0;
+}
+
+template<std::size_t N>
+inline bool MatchSig(DWORD jpAddress, const BYTE (&jpBytes)[N], const BYTE (&intlBytes)[N]) {
+    return MatchSig(jpAddress, jpBytes, intlBytes, N);
+}
+
+template<std::size_t N>
+inline bool MatchSigSame(DWORD jpAddress, const BYTE (&bytes)[N]) {
+    return MatchSigSame(jpAddress, bytes, N);
+}
+
 constexpr DWORD cdLastSectorGetter = 0x408810, cdLastSector = 0x6F4710;
 
 bool CdLastSectorLayoutMatches() {
     constexpr BYTE getter[]{0xA1, 0x10, 0x47, 0x6F, 0, 0xC3};
-    static const bool matches = std::memcmp(reinterpret_cast<const void*>(cdLastSectorGetter),
-                                            getter, sizeof(getter)) == 0;
+    constexpr BYTE getterIntl[]{0xA1, 0x10, 0x77, 0x6F, 0, 0xC3};
+    static const bool matches = MatchSig(cdLastSectorGetter, getter, getterIntl);
     return matches;
 }
 
@@ -178,8 +197,8 @@ __declspec(noinline) const BYTE* __cdecl TraceDraw(int create) {
     // RNG entry pushes EBX, then the lookup argument. The RNG caller is three
     // words above this wrapper's return address.
     const auto stack = static_cast<const DWORD*>(_AddressOfReturnAddress());
-    const auto record = reinterpret_cast<RngLookup>(jp::rngTlsLookup)(create);
-    if (stack[3] == 0x438105 && activePathSearch) {
+    const auto record = reinterpret_cast<RngLookup>(vc::A(jp::rngTlsLookup))(create);
+    if (stack[3] == vc::A(0x438105) && activePathSearch) {
         auto& path = *activePathSearch;
         // The checked path-search prologue reserves 0x70 bytes of locals.
         // At this call the retail routine uses +0x0C for the attempt and
@@ -194,23 +213,26 @@ __declspec(noinline) const BYTE* __cdecl TraceDraw(int create) {
         }
     }
     DWORD serviceCaller = 0;
-    if (stack[3] == 0x5F83BB &&
+    if (stack[3] == vc::A(0x5F83BB) &&
         (report->rngTraceActive == jp::RngTracePlayback ||
          (report->rngTraceActive == jp::RngTraceStep && report->controlTraceRng))) {
         // The audio manager pushes EBX and EBP. Its wrapper reserves eight bytes.
         // Check both frames before reading the caller of the wrapper.
         constexpr BYTE manager[]{0x53, 0x55, 0x31, 0xED, 0x89, 0xCB, 0xE8, 0x65, 0x06, 0x05, 0x00};
+        constexpr BYTE managerIntl[]{0x53, 0x55, 0x31, 0xED, 0x89, 0xCB, 0xE8, 0x15, 0x12, 0x05, 0x00};
         constexpr BYTE wrapper[]{0x83, 0xEC, 0x08, 0x89, 0x4C, 0x24, 0x04, 0xB9, 0x20, 0xA7, 0x78, 0x00,
                                  0xE8, 0x6F, 0xE9, 0xFF, 0xFF};
+        constexpr BYTE wrapperIntl[]{0x83, 0xEC, 0x08, 0x89, 0x4C, 0x24, 0x04, 0xB9, 0x18, 0xD7, 0x78, 0x00,
+                                     0xE8, 0x6F, 0xE9, 0xFF, 0xFF};
         static const bool matches =
-            std::memcmp(reinterpret_cast<const void*>(0x5F83B0), manager, sizeof manager) == 0 &&
-            std::memcmp(reinterpret_cast<const void*>(0x5F9A30), wrapper, sizeof wrapper) == 0;
-        if (matches && stack[6] == 0x5F9A41)
+            MatchSig(0x5F83B0, manager, managerIntl) &&
+            MatchSig(0x5F9A30, wrapper, wrapperIntl);
+        if (matches && stack[6] == vc::A(0x5F9A30) + 0x11)
             serviceCaller = stack[9];
     }
-    if (trafficActive && stack[3]==0x438684 && !trafficActive->roadDraws)
+    if (trafficActive && stack[3]==vc::A(0x438684) && !trafficActive->roadDraws)
         CaptureQuery(reinterpret_cast<const BYTE*>(stack+4)+0x4c);
-    if (trafficActive && stack[3]==0x427708 && record)
+    if (trafficActive && stack[3]==vc::A(0x427708) && record)
         ForecastRoad(stack+4,ReadField<DWORD>(record,jp::rngSeedOffset));
     TraceRng(record, stack[3], false, 0, serviceCaller);
     return record;
@@ -222,16 +244,22 @@ __declspec(noinline) const BYTE* __cdecl TraceSeed(int create) {
     // Seed entry pushes just the lookup argument. Its own argument follows
     // the RNG caller's return address.
     const auto stack = static_cast<const DWORD*>(_AddressOfReturnAddress());
-    const auto record = reinterpret_cast<RngLookup>(jp::rngTlsLookup)(create);
+    const auto record = reinterpret_cast<RngLookup>(vc::A(jp::rngTlsLookup))(create);
     TraceRng(record, stack[2], true, stack[3]);
     return record;
 }
 
 bool InstallRngTrace() {
-    auto draw = reinterpret_cast<BYTE*>(jp::rngDrawEntry);
-    auto seed = reinterpret_cast<BYTE*>(jp::rngSeedEntry);
-    constexpr BYTE drawOriginal[]{0x53, 0x6A, 0x01, 0xE8, 0x38, 0xFB, 0x01, 0x00};
-    constexpr BYTE seedOriginal[]{0x6A, 0x01, 0xE8, 0xF9, 0xFA, 0x01, 0x00, 0x59};
+    const DWORD drawEntry = vc::A(jp::rngDrawEntry);
+    const DWORD seedEntry = vc::A(jp::rngSeedEntry);
+    auto draw = reinterpret_cast<BYTE*>(drawEntry);
+    auto seed = reinterpret_cast<BYTE*>(seedEntry);
+    constexpr BYTE drawJp[]{0x53, 0x6A, 0x01, 0xE8, 0x38, 0xFB, 0x01, 0x00};
+    constexpr BYTE seedJp[]{0x6A, 0x01, 0xE8, 0xF9, 0xFA, 0x01, 0x00, 0x59};
+    constexpr BYTE drawIntl[]{0x53, 0x6A, 0x01, 0xE8, 0xC8, 0x08, 0x02, 0x00};
+    constexpr BYTE seedIntl[]{0x6A, 0x01, 0xE8, 0x89, 0x08, 0x02, 0x00, 0x59};
+    const auto& drawOriginal = vc::IsIntl() ? drawIntl : drawJp;
+    const auto& seedOriginal = vc::IsIntl() ? seedIntl : seedJp;
     if (std::memcmp(draw, drawOriginal, 8) || std::memcmp(seed, seedOriginal, 8))
         return false;
     auto replacement = [](const BYTE (&original)[8], DWORD entry, unsigned operand, RngLookup hook) {
@@ -243,9 +271,9 @@ bool InstallRngTrace() {
     };
     const auto drawBefore = ReadField<LONG64>(drawOriginal, 0);
     const auto seedBefore = ReadField<LONG64>(seedOriginal, 0);
-    const auto drawAfter = replacement(drawOriginal, jp::rngDrawEntry, 4, TraceDraw);
-    const auto seedAfter = replacement(seedOriginal, jp::rngSeedEntry, 3, TraceSeed);
-    constexpr SIZE_T span = jp::rngSeedEntry - jp::rngDrawEntry + 8;
+    const auto drawAfter = replacement(drawOriginal, drawEntry, 4, TraceDraw);
+    const auto seedAfter = replacement(seedOriginal, seedEntry, 3, TraceSeed);
+    const SIZE_T span = seedEntry - drawEntry + 8;
     DWORD protection;
     if (!VirtualProtect(draw, span, PAGE_EXECUTE_READWRITE, &protection))
         return false;
@@ -294,7 +322,7 @@ bool OccupiesPoolSlot(const Pool* pool, const BYTE* entity, unsigned stride) {
 struct TrackedPCJ {int slot; BYTE generation; int left;};
 thread_local TrackedPCJ tracked[8];
 void TrackPCJ(const BYTE* entity){
-    auto p=ReadGlobal<const Pool*>(jp::vehiclePoolPointer);
+    auto p=ReadGlobal<const Pool*>(vc::A(jp::vehiclePoolPointer));
     if(!OccupiesPoolSlot(p,entity,jp::vehicleStride))return;
     int slot=int((entity-p->entries)/jp::vehicleStride);
     for(auto& t:tracked)if(!t.left){
@@ -303,7 +331,7 @@ void TrackPCJ(const BYTE* entity){
     ++trafficActive->dropped;
 }
 void SamplePCJ(bool reset){
-    auto p=ReadGlobal<const Pool*>(jp::vehiclePoolPointer);
+    auto p=ReadGlobal<const Pool*>(vc::A(jp::vehiclePoolPointer));
     for(auto& t:tracked){
         if(!t.left)continue;
         if(reset||!p||!p->flags||!p->entries||t.slot>=p->size||p->flags[t.slot]!=t.generation){t.left=0;continue;}
@@ -350,9 +378,9 @@ BYTE* RngRecord() {
         return nullptr;
     const auto lastError = GetLastError();
     const auto record = static_cast<BYTE*>(TlsGetValue(
-        *reinterpret_cast<const DWORD*>(jp::rngTlsIndex)));
+        *reinterpret_cast<const DWORD*>(vc::A(jp::rngTlsIndex))));
     if (record && !rngTlsMapped)
-        rngTlsMapped = record == reinterpret_cast<RngLookup>(jp::rngTlsLookup)(0);
+        rngTlsMapped = record == reinterpret_cast<RngLookup>(vc::A(jp::rngTlsLookup))(0);
     SetLastError(lastError);
     return rngTlsMapped ? record : nullptr;
 }
@@ -444,9 +472,9 @@ jp::WorldDiagnostic ReadWorldDiagnostic(const BYTE* player, const BYTE* vehicle)
     jp::WorldDiagnostic sample{};
     ReadRng(sample);
     const auto center = vehicle ? vehicle : player;
-    sample.pedestrians = ReadPedestrians(*reinterpret_cast<const Pool* const*>(jp::pedestrianPoolPointer),
+    sample.pedestrians = ReadPedestrians(*reinterpret_cast<const Pool* const*>(vc::A(jp::pedestrianPoolPointer)),
                                         player, center);
-    const auto pool = *reinterpret_cast<const Pool* const*>(jp::vehiclePoolPointer);
+    const auto pool = *reinterpret_cast<const Pool* const*>(vc::A(jp::vehiclePoolPointer));
     if (!pool || !pool->entries || !pool->flags || pool->size < 1 || pool->size > 1024)
         return sample;
 
@@ -519,12 +547,12 @@ void TransferInput(jp::InputStates& input, bool restore = false) {
             std::memcpy(buffer.data(), game, buffer.size());
         }
     };
-    transfer(input.keyboardOld, jp::keyboardOld);
-    transfer(input.keyboardNew, jp::keyboardNew);
-    transfer(input.mouseOld, jp::mouseOld, true);
-    transfer(input.mouseNew, jp::mouseNew, true);
-    transfer(input.controllerOld, jp::controllerOld);
-    transfer(input.controllerNew, jp::controllerNew);
+    transfer(input.keyboardOld, vc::A(jp::keyboardOld));
+    transfer(input.keyboardNew, vc::A(jp::keyboardNew));
+    transfer(input.mouseOld, vc::A(jp::mouseOld), true);
+    transfer(input.mouseNew, vc::A(jp::mouseNew), true);
+    transfer(input.controllerOld, vc::A(jp::controllerOld));
+    transfer(input.controllerNew, vc::A(jp::controllerNew));
 }
 
 // Dump-only: follows the ped clump -> atomic -> geometry chain and records a raw
@@ -536,15 +564,15 @@ void FillSkinDump() {
         return;
     const auto readable = [](DWORD address, DWORD size) {
         return (address >= 0x30000000 && address + size > address && address + size <= 0x34000000) ||
-               (address >= 0x680000 && address + size > address && address + size <= 0xA0E000);
+               (address >= vc::DataBegin() && address + size > address && address + size <= vc::DataEnd());
     };
     const auto rd = [&](DWORD address, DWORD size) -> DWORD {
         return readable(address, size) ? *reinterpret_cast<const DWORD*>(address) : 0;
     };
     unsigned found = 0;
     for (DWORD id = 0; id < 130 && found < jp::skinDumpEntries; ++id) {
-        const auto model = rd(jp::modelInfoTable + id * 4, 4);
-        if (!readable(model, 44) || rd(model, 4) != 0x6953E4)
+        const auto model = rd(vc::A(jp::modelInfoTable) + id * 4, 4);
+        if (!readable(model, 44) || rd(model, 4) != vc::A(0x6953E4))
             continue;
         const auto clump = rd(model + 40, 4);
         if (!readable(clump, 12) || (rd(clump, 4) & 255) != 2)
@@ -641,7 +669,7 @@ void FillPoolDump() {
         }
     } read;
     const auto image = reinterpret_cast<const BYTE*>(GetModuleHandleW(nullptr));
-    DWORD imageEnd = 0xA0E000;
+    DWORD imageEnd = vc::DataEnd();
     if (image) {
         const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
         const auto pe = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos->e_lfanew);
@@ -649,7 +677,7 @@ void FillPoolDump() {
             imageEnd = jp::imageBase + pe->OptionalHeader.SizeOfImage;
     }
     unsigned found = 0;
-    for (DWORD global = 0x680000; global + 16 <= imageEnd && found < jp::poolDumpLimit; global += 4) {
+    for (DWORD global = vc::DataBegin(); global + 16 <= imageEnd && found < jp::poolDumpLimit; global += 4) {
         DWORD pool, entries, flags, size;
         if (!read(global, pool) || pool < 0x30000000 || pool >= 0x40000000)
             continue;
@@ -701,20 +729,22 @@ bool ApplyCheckpoint(const jp::ControlRestore& restore, jp::ControlBoundary& bou
     };
     const bool restoreSectorFlags = restore.sectorNodes.pool != 0;
     if (restoreSectorFlags &&
-        (!matchesPool(jp::sectorNodePoolPointer, restore.sectorNodes) ||
-         !matchesPool(jp::sectorEntryPoolPointer, restore.sectorEntries)))
+        (!matchesPool(vc::A(jp::sectorNodePoolPointer), restore.sectorNodes) ||
+         !matchesPool(vc::A(jp::sectorEntryPoolPointer), restore.sectorEntries)))
         return false;
     // JP's pedestrian search reads packed 16-bit indices and flags out of this
     // table. They can look like graphics pointers to the provider's remapper.
     constexpr BYTE readPathLink[]{0x0F, 0xB7, 0x94, 0x43, 0x80, 0xA9, 0x03, 0x00};
     constexpr BYTE loadPathFind[]{0xB9, 0x6C, 0x3E, 0x9B, 0x00};
+    constexpr BYTE loadPathFindIntl[]{0xB9, 0x5C, 0x6E, 0x9B, 0x00};
     constexpr BYTE readStreamingState[]{0x80, 0xBE, 0xE0, 0xAD, 0x94, 0x00, 0x02};
+    constexpr BYTE readStreamingStateIntl[]{0x80, 0xBE, 0xD8, 0xDD, 0x94, 0x00, 0x02};
     constexpr BYTE readPathNodeIndex[]{0x0F, 0xBF, 0x56, 0x0C};
     if (restore.restorePathConnections &&
-        (std::memcmp(reinterpret_cast<const void*>(0x437FED), readPathLink, sizeof readPathLink) ||
-         std::memcmp(reinterpret_cast<const void*>(0x53BB6F), loadPathFind, sizeof loadPathFind) ||
-         std::memcmp(reinterpret_cast<const void*>(0x439605), readPathNodeIndex, sizeof readPathNodeIndex) ||
-         std::memcmp(reinterpret_cast<const void*>(0x40BD9A), readStreamingState, sizeof readStreamingState)))
+        (!MatchSigSame(0x437FED, readPathLink) ||
+         !MatchSig(0x53BB6F, loadPathFind, loadPathFindIntl) ||
+         !MatchSigSame(0x439605, readPathNodeIndex) ||
+         !MatchSig(0x40BD9A, readStreamingState, readStreamingStateIntl)))
         return false;
     if (restore.restoreCdLastSector) {
         const auto expected = static_cast<LONG>(restore.liveCdLastSector);
@@ -743,7 +773,7 @@ bool ApplyCheckpoint(const jp::ControlRestore& restore, jp::ControlBoundary& bou
         report->checkpointSectorFlagsRestored = nodesChanged + restoreFlags(restore.sectorEntries);
     }
     if (restore.restorePathConnections) {
-        auto* connections = reinterpret_cast<WORD*>(jp::pathConnections);
+        auto* connections = reinterpret_cast<WORD*>(vc::A(jp::pathConnections));
         const auto& saved = restore.pathConnections;
         unsigned changed = 0;
         for (unsigned i = 0; i < saved.size(); ++i)
@@ -752,7 +782,7 @@ bool ApplyCheckpoint(const jp::ControlRestore& restore, jp::ControlBoundary& bou
         report->checkpointPathLinksRestored = changed;
         changed = 0;
         for (unsigned i = 0; i < restore.pathNodeFirstLinks.size(); ++i) {
-            auto* index = reinterpret_cast<WORD*>(jp::pathNodeTable + i * jp::pathNodeStride +
+            auto* index = reinterpret_cast<WORD*>(vc::A(jp::pathNodeTable) + i * jp::pathNodeStride +
                                                   jp::pathNodeFirstLinkOffset);
             const auto savedIndex = restore.pathNodeFirstLinks[i];
             if (*index != savedIndex) {
@@ -765,7 +795,7 @@ bool ApplyCheckpoint(const jp::ControlRestore& restore, jp::ControlBoundary& bou
         // four bytes happen to equal a graphics object's address.
         changed = 0;
         for (unsigned i = 0; i < restore.streamingInfoStates.size(); ++i) {
-            auto* word = reinterpret_cast<DWORD*>(jp::streamingInfoBase + i * jp::streamingInfoStride +
+            auto* word = reinterpret_cast<DWORD*>(vc::A(jp::streamingInfoBase) + i * jp::streamingInfoStride +
                                                   jp::streamingInfoStateOffset);
             const auto savedState = restore.streamingInfoStates[i];
             if (*word != savedState) {
@@ -781,7 +811,7 @@ bool ApplyCheckpoint(const jp::ControlRestore& restore, jp::ControlBoundary& bou
         changed = 0;
         for (unsigned v = 0; v < restore.transmissionWords.size(); ++v) {
             for (unsigned i = 0; i < restore.transmissionWords[v].size(); ++i) {
-                auto* word = reinterpret_cast<DWORD*>(jp::transmissionArrayBase +
+                auto* word = reinterpret_cast<DWORD*>(vc::A(jp::transmissionArrayBase) +
                                                       v * jp::transmissionArrayStride + i * sizeof(DWORD));
                 const auto savedWord = restore.transmissionWords[v][i];
                 if (*word != savedWord) {
@@ -857,15 +887,15 @@ bool ApplyCheckpoint(const jp::ControlRestore& restore, jp::ControlBoundary& bou
     }
     report->checkpointFloatWordsRestored = floatChanged;
     for (unsigned i = 0; i < jp::checkpointLiveScanCount; ++i)
-        report->checkpointLiveScan[i] = ReadGlobal<DWORD>(jp::checkpointLiveScanWords[i]);
+        report->checkpointLiveScan[i] = vc::IsIntl() ? 0u : ReadGlobal<DWORD>(jp::checkpointLiveScanWords[i]);
     FillSkinDump();
     FillPoolDump();
     if (recoverKeyboard) {
         jp::InputStates live{};
         TransferInput(live);
         if (!ClearedAfterVerifiedLoad(restore.input,live)) { return false; }
-        std::memcpy(reinterpret_cast<void*>(jp::keyboardOld),restore.input.keyboardOld.data(),restore.input.keyboardOld.size());
-        std::memcpy(reinterpret_cast<void*>(jp::keyboardNew),restore.input.keyboardNew.data(),restore.input.keyboardNew.size());
+        std::memcpy(reinterpret_cast<void*>(vc::A(jp::keyboardOld)),restore.input.keyboardOld.data(),restore.input.keyboardOld.size());
+        std::memcpy(reinterpret_cast<void*>(vc::A(jp::keyboardNew)),restore.input.keyboardNew.data(),restore.input.keyboardNew.size());
         TransferInput(boundary.input);
         if (boundary.input != restore.input) { return false; }
         report->keyboardRecovered=1;
@@ -877,7 +907,7 @@ bool ApplyCheckpoint(const jp::ControlRestore& restore, jp::ControlBoundary& bou
 
 const BYTE* GetPlayer() {
     using FindPlayer = const BYTE* (__cdecl*)();
-    return reinterpret_cast<FindPlayer>(jp::playerLookup.target)();
+    return reinterpret_cast<FindPlayer>(vc::A(jp::playerLookup.target))();
 }
 
 const BYTE* GetPlayerWanted() {
@@ -899,7 +929,7 @@ struct CrimeContext { DWORD site; LONG type; };
 thread_local CrimeContext activeCrime;
 
 void __fastcall UpdateWantedLevel(BYTE* wanted, void*) {
-    const auto update = reinterpret_cast<void (__thiscall*)(BYTE*)>(updateWantedLevel);
+    const auto update = reinterpret_cast<void (__thiscall*)(BYTE*)>(vc::A(updateWantedLevel));
     auto* trace = activeWantedStep;
     if (!trace || wanted != GetPlayerWanted()) {
         update(wanted);
@@ -915,12 +945,12 @@ void __fastcall UpdateWantedLevel(BYTE* wanted, void*) {
         return;
     }
     trace->changes[trace->count++] = {reinterpret_cast<DWORD>(_ReturnAddress()) - 5,
-                                     ReadGlobal<DWORD>(jp::gameClock), activeCrime.site, activeCrime.type,
+                                     ReadGlobal<DWORD>(vc::A(jp::gameClock)), activeCrime.site, activeCrime.type,
                                      before, after, trace->reachedWorld};
 }
 
 void __fastcall ReportCrimeNow(BYTE* wanted, void*, LONG crimeType, const void* position, bool policeIgnore) {
-    const auto call = reinterpret_cast<void (__thiscall*)(BYTE*, LONG, const void*, bool)>(reportCrimeNow);
+    const auto call = reinterpret_cast<void (__thiscall*)(BYTE*, LONG, const void*, bool)>(vc::A(reportCrimeNow));
     if (!activeWantedStep) {
         call(wanted, crimeType, position, policeIgnore);
         return;
@@ -957,12 +987,12 @@ thread_local const jp::EngineAudioStep* expectedEngineAudio;
 
 BYTE __fastcall QueryEngineChannel(void* audio, void*, DWORD channel) {
     using Query = BYTE (__thiscall*)(void*, DWORD);
-    const auto live = reinterpret_cast<Query>(engineChannelUsed.target)(audio, channel);
+    const auto live = reinterpret_cast<Query>(vc::A(engineChannelUsed.target))(audio, channel);
     return activeEngineAudio ? activeEngineAudio->Observe(channel, live, expectedEngineAudio) : live;
 }
 
 void* DialogueStream(unsigned channel) {
-    return ReadGlobal<void*>(missionAudioStreamHandles + channel * sizeof(DWORD));
+    return ReadGlobal<void*>(vc::A(missionAudioStreamHandles) + channel * sizeof(DWORD));
 }
 
 using DialogueStreamPosition = void (WINAPI*)(void*, LONG*, LONG*);
@@ -976,10 +1006,10 @@ const char* MissionAudioLabel(DWORD id) {
     if (id < 103 || id > 1223)
         return nullptr;
     for (DWORD i = 0; i < missionAudioLabelCount; ++i) {
-        if (ReadGlobal<DWORD>(missionAudioLabelTable + i * 8 + 4) != id)
+        if (ReadGlobal<DWORD>(vc::A(missionAudioLabelTable) + i * 8 + 4) != id)
             continue;
-        const auto name = ReadGlobal<DWORD>(missionAudioLabelTable + i * 8);
-        if (name >= 0x681000 && name <= 0x6DCB20 - 9)
+        const auto name = ReadGlobal<DWORD>(vc::A(missionAudioLabelTable) + i * 8);
+        if (name >= vc::A(0x681000) && name <= vc::A(0x6DCB20) - 9)
             return reinterpret_cast<const char*>(name);
         break;
     }
@@ -999,7 +1029,7 @@ void UpdateDialogueStreamPause(bool freeze) {
     static const auto pause = reinterpret_cast<PauseStream>(GetProcAddress(miles, "_AIL_pause_stream@8"));
     if (!status || !pause)
         return;
-    const bool cutscene = ReadGlobal<BYTE>(jp::cutsceneRunning) || ReadGlobal<BYTE>(jp::cutsceneWorld);
+    const bool cutscene = ReadGlobal<BYTE>(vc::A(jp::cutsceneRunning)) || ReadGlobal<BYTE>(vc::A(jp::cutsceneWorld));
     for (unsigned channel = 0; channel < pausedDialogueStreams.size(); ++channel) {
         auto* stream = DialogueStream(channel);
         auto& parked = pausedDialogueStreams[channel];
@@ -1025,11 +1055,11 @@ void ParkRestoredDialogueStreams() {
     const auto position = GetDialogueStreamPosition();
     if (!position)
         return;
-    const bool cutscene = ReadGlobal<BYTE>(jp::cutsceneRunning) || ReadGlobal<BYTE>(jp::cutsceneWorld);
+    const bool cutscene = ReadGlobal<BYTE>(vc::A(jp::cutsceneRunning)) || ReadGlobal<BYTE>(vc::A(jp::cutsceneWorld));
     for (unsigned channel = 0; channel < pausedDialogueStreams.size(); ++channel) {
         auto* stream = DialogueStream(channel);
         const bool inProgress = channel == 0 ? cutscene :
-            ReadGlobal<BYTE>(missionAudioManager + missionAudioStateOffset + channel - 1) == 1;
+            ReadGlobal<BYTE>(vc::A(missionAudioManager) + missionAudioStateOffset + channel - 1) == 1;
         if (!stream || !inProgress)
             continue;
         LONG total = 0, played = -1;
@@ -1037,7 +1067,7 @@ void ParkRestoredDialogueStreams() {
         if (played >= 0 && played < total) {
             pausedDialogueStreams[channel] = stream;
             if (channel != 0 &&
-                ReadGlobal<DWORD>(missionAudioManager + missionAudioIdOffset + (channel - 1) * 4) != restartableMissionSongId) {
+                ReadGlobal<DWORD>(vc::A(missionAudioManager) + missionAudioIdOffset + (channel - 1) * 4) != restartableMissionSongId) {
                 // Legacy checkpoints may predate timing for a line already in progress.
                 // Resume with the remaining audio that the provider actually captured.
                 auto& clock = missionAudioClocks[channel - 1];
@@ -1052,14 +1082,14 @@ void ParkRestoredDialogueStreams() {
 
 void __fastcall StartMissionAudioStream(const BYTE* audio, void*, DWORD channel) {
     using Start = void (__thiscall*)(const BYTE*, DWORD);
-    reinterpret_cast<Start>(missionAudioStreamStart.target)(audio, channel);
+    reinterpret_cast<Start>(vc::A(missionAudioStreamStart.target))(audio, channel);
     if (trackMissionAudioClock && channel > 0 && channel <= missionAudioClocks.size() && audio[0x56] &&
         DialogueStream(channel)) {
         const auto slot = channel - 1;
         auto& clock = missionAudioClocks[slot];
         // Some loads come from the engine instead of the traced script call site.
         if (report->missionAudioClock.pauseStreams) {
-            const auto id = ReadGlobal<DWORD>(missionAudioManager + missionAudioIdOffset + slot * 4);
+            const auto id = ReadGlobal<DWORD>(vc::A(missionAudioManager) + missionAudioIdOffset + slot * 4);
             const auto* clip = MissionAudioLabel(id);
             clock = {clip && id != restartableMissionSongId ? report->missionAudioClock.FinishAfter(clip) : 0};
         }
@@ -1069,9 +1099,9 @@ void __fastcall StartMissionAudioStream(const BYTE* audio, void*, DWORD channel)
 
 BYTE __fastcall MissionAudioStreamPlaying(void* audio, void*, DWORD channel) {
     using Query = BYTE (__thiscall*)(void*, DWORD);
-    const auto live = reinterpret_cast<Query>(missionAudioStreamPlaying.target)(audio, channel);
+    const auto live = reinterpret_cast<Query>(vc::A(missionAudioStreamPlaying.target))(audio, channel);
     if (authoringDialogue && channel > 0 && channel <= missionAudioClocks.size() &&
-        ReadGlobal<DWORD>(missionAudioManager + missionAudioIdOffset + (channel - 1) * 4) != restartableMissionSongId) {
+        ReadGlobal<DWORD>(vc::A(missionAudioManager) + missionAudioIdOffset + (channel - 1) * 4) != restartableMissionSongId) {
         const auto sample = missionAudioClocks[channel - 1].Sample(missionAudioFrame);
         // Keep retail from clearing the stream, slot ID and ducking state on a wall-clock EOF.
         // The script polls before service on ordinary updates.
@@ -1088,7 +1118,7 @@ BYTE TraceMissionAudio(jp::MissionAudioAction action, DWORD slot, BYTE result = 
     if (!step && (!trackMissionAudioClock || (action != jp::MissionAudioAction::Load &&
                   action != jp::MissionAudioAction::Clear)))
         return result;
-    jp::MissionAudioEvent event{step ? GetTickCount64() : 0, ReadGlobal<DWORD>(jp::gameClock), slot,
+    jp::MissionAudioEvent event{step ? GetTickCount64() : 0, ReadGlobal<DWORD>(vc::A(jp::gameClock)), slot,
         action, result, result, {}, {}};
     if (clip)
         for (unsigned i = 0; i + 1 < std::size(event.clip) && clip[i]; ++i)
@@ -1123,19 +1153,19 @@ BYTE TraceMissionAudio(jp::MissionAudioAction action, DWORD slot, BYTE result = 
 }
 
 void __fastcall LoadMissionAudio(void* audio, void*, DWORD slot, const char* clip) {
-    reinterpret_cast<void (__thiscall*)(void*, DWORD, const char*)>(missionAudioLoad.target)(audio, slot, clip);
+    reinterpret_cast<void (__thiscall*)(void*, DWORD, const char*)>(vc::A(missionAudioLoad.target))(audio, slot, clip);
     TraceMissionAudio(jp::MissionAudioAction::Load, slot, 0, clip);
 }
 
 template<jp::MissionAudioAction action, DWORD target>
 BYTE __fastcall QueryMissionAudio(void* audio, void*, DWORD slot) {
-    const auto result = reinterpret_cast<BYTE (__thiscall*)(void*, DWORD)>(target)(audio, slot);
+    const auto result = reinterpret_cast<BYTE (__thiscall*)(void*, DWORD)>(vc::A(target))(audio, slot);
     return TraceMissionAudio(action, slot, result);
 }
 
 template<jp::MissionAudioAction action, DWORD target>
 void __fastcall ChangeMissionAudio(void* audio, void*, DWORD slot) {
-    reinterpret_cast<void (__thiscall*)(void*, DWORD)>(target)(audio, slot);
+    reinterpret_cast<void (__thiscall*)(void*, DWORD)>(vc::A(target))(audio, slot);
     TraceMissionAudio(action, slot);
 }
 
@@ -1151,7 +1181,7 @@ void ResetKeyboardQueue() {
 
 void FeedKeyboardCheatCharacter(void* pad, std::uint8_t key) {
     using Handler = void (__thiscall*)(void*, char);
-    reinterpret_cast<Handler>(jp::keyboardCheatInput.target)(pad, static_cast<char>(key));
+    reinterpret_cast<Handler>(vc::A(jp::keyboardCheatInput.target))(pad, static_cast<char>(key));
 }
 
 void __fastcall KeyboardCheatCharacter(void* pad, void*, char key) {
@@ -1160,8 +1190,8 @@ void __fastcall KeyboardCheatCharacter(void* pad, void*, char key) {
         return;
     if (jp::Read(report->controlActive) && jp::Read(report->controlRecordKeys) &&
         (command == jp::Freeze || command == jp::ClockStep) &&
-        !*reinterpret_cast<const BYTE*>(jp::menuActive) && !*reinterpret_cast<const BYTE*>(jp::userPause) &&
-        !*reinterpret_cast<const BYTE*>(jp::codePause)) {
+        !*reinterpret_cast<const BYTE*>((vc::A(jp::menuManager) + 0x38)) && !*reinterpret_cast<const BYTE*>(vc::A(jp::userPause)) &&
+        !*reinterpret_cast<const BYTE*>(vc::A(jp::codePause))) {
         if (queuedKeyboardEvents.count < queuedKeyboardEvents.keys.size())
             queuedKeyboardEvents.keys[queuedKeyboardEvents.count++] = static_cast<std::uint8_t>(key);
         else
@@ -1175,7 +1205,7 @@ bool ApplyKeyboardEvents(const jp::KeyboardEvents& keyboard) {
     if (keyboard.count > keyboard.keys.size())
         return false;
     // The JP keyboard dispatcher uses pad 0 at the retail call site.
-    auto* pad = reinterpret_cast<void*>(jp::controllerNew);
+    auto* pad = reinterpret_cast<void*>(vc::A(jp::controllerNew));
     for (unsigned i = 0; i < keyboard.count; ++i)
         FeedKeyboardCheatCharacter(pad, keyboard.keys[i]);
     return true;
@@ -1184,20 +1214,20 @@ bool ApplyKeyboardEvents(const jp::KeyboardEvents& keyboard) {
 bool OnFootMovementReady(const BYTE* player, DWORD pedState) {
     if (!jp::UsesOnFootMovement(pedState) || (player[0x14D] & 0x18) || ReadField<const void*>(player, 0x5A0))
         return false;
-    const auto weaponCameraMode = ReadGlobal<WORD>(0x7E1D90);
+    const auto weaponCameraMode = ReadGlobal<WORD>(vc::A(0x7E1D90));
     if (weaponCameraMode == 7 || weaponCameraMode == 8 || weaponCameraMode == 0x22 ||
         weaponCameraMode == 0x2D || weaponCameraMode == 0x2E)
         return false;
     constexpr DWORD findAnimation = 0x407990, animBlendClumpOffset = 0x9757A0;
     constexpr BYTE animationLookup[]{0x8B, 0x54, 0x24, 0x04, 0x53, 0x03, 0x15, 0xA0, 0x57, 0x97, 0};
-    static const bool layoutMatches = std::memcmp(reinterpret_cast<const void*>(findAnimation),
-                                                   animationLookup, sizeof animationLookup) == 0;
+    constexpr BYTE animationLookupIntl[]{0x8B, 0x54, 0x24, 0x04, 0x53, 0x03, 0x15, 0x98, 0x87, 0x97, 0};
+    static const bool layoutMatches = MatchSig(findAnimation, animationLookup, animationLookupIntl);
     const auto* clump = ReadField<const BYTE*>(player, 0x4C);
-    const auto offset = ReadGlobal<LONG>(animBlendClumpOffset);
+    const auto offset = ReadGlobal<LONG>(vc::A(animBlendClumpOffset));
     if (!layoutMatches || !clump || offset <= 0 || !ReadField<const void*>(clump, static_cast<unsigned>(offset)))
         return false;
     using FindAnimation = const void* (__cdecl*)(const void*, unsigned);
-    return !reinterpret_cast<FindAnimation>(findAnimation)(clump, 0x800);
+    return !reinterpret_cast<FindAnimation>(vc::A(findAnimation))(clump, 0x800);
 }
 
 jp::GameplayTelemetry ReadGameplayTelemetry(DWORD gameMs, WORD controlMask, bool cutsceneOnly) {
@@ -1206,12 +1236,12 @@ jp::GameplayTelemetry ReadGameplayTelemetry(DWORD gameMs, WORD controlMask, bool
     sample.cutsceneOnly = cutsceneOnly;
     sample.movement = jp::MovementState(controlMask, cutsceneOnly, false, false);
     const auto* player = GetPlayer();
-    const auto* pedestrians = *reinterpret_cast<const Pool* const*>(jp::pedestrianPoolPointer);
+    const auto* pedestrians = *reinterpret_cast<const Pool* const*>(vc::A(jp::pedestrianPoolPointer));
     if (!OccupiesPoolSlot(pedestrians, player, jp::pedestrianStride))
         return sample;
     sample.valid = true;
     const auto* vehicle = GetOccupiedVehicle(player);
-    const auto* vehicles = *reinterpret_cast<const Pool* const*>(jp::vehiclePoolPointer);
+    const auto* vehicles = *reinterpret_cast<const Pool* const*>(vc::A(jp::vehiclePoolPointer));
     if (!OccupiesPoolSlot(vehicles, vehicle, jp::vehicleStride))
         vehicle = nullptr;
     sample.inVehicle = player[0x3AC] != 0;
@@ -1261,25 +1291,27 @@ jp::GameplayTelemetry ReadGameplayTelemetry(DWORD gameMs, WORD controlMask, bool
 
 jp::SceneLighting ReadSceneLighting() {
     constexpr BYTE timecycleClock[]{0xA0, 0x4C, 0xDA, 0xA0, 0x00};
+    constexpr BYTE timecycleClockIntl[]{0xA0, 0x3C, 0x0A, 0xA1, 0x00};
     constexpr BYTE weatherWetRoads[]{0xC7, 0x05, 0xAC, 0x3A, 0x9B, 0x00, 0x00, 0x00, 0x80, 0x3F};
+    constexpr BYTE weatherWetRoadsIntl[]{0xC7, 0x05, 0x9C, 0x6A, 0x9B, 0x00, 0x00, 0x00, 0x80, 0x3F};
     constexpr BYTE renderMotionBlur[]{0x8B, 0x81, 0xB0, 0x00, 0x00, 0x00};
     static const bool matches =
-        std::memcmp(reinterpret_cast<const void*>(0x4CE380), timecycleClock, sizeof timecycleClock) == 0 &&
-        std::memcmp(reinterpret_cast<const void*>(0x57D6F3), weatherWetRoads, sizeof weatherWetRoads) == 0 &&
-        std::memcmp(reinterpret_cast<const void*>(0x46C150), renderMotionBlur, sizeof renderMotionBlur) == 0;
+        MatchSig(0x4CE380, timecycleClock, timecycleClockIntl) &&
+        MatchSig(0x57D6F3, weatherWetRoads, weatherWetRoadsIntl) &&
+        MatchSigSame(0x46C150, renderMotionBlur);
     if (!matches)
         return {};
     // CTimeCycle::Update (0x4CE380), its weather interpolation, and CWeather::Update (0x57D460).
     constexpr DWORD camera = 0x7E1690;
-    return {ReadGlobal<BYTE>(0xA0DB7C), ReadGlobal<BYTE>(0xA0DBA4), ReadGlobal<WORD>(0xA0DA4C),
-            ReadGlobal<short>(0xA0DABA), ReadGlobal<short>(0xA0DA3E),
-            ReadGlobal<float>(0x9757E0), ReadGlobal<float>(0x9B3AAC),
-            {ReadGlobal<DWORD>(0xA09EA8), ReadGlobal<DWORD>(0xA0CD80), ReadGlobal<DWORD>(0x975D24)},
-            {ReadGlobal<DWORD>(0xA0A968), ReadGlobal<DWORD>(0x97C210), ReadGlobal<DWORD>(0x9B3E04)},
-            ReadGlobal<DWORD>(0x9756B4), ReadGlobal<float>(0xA0CDD8),
-            {ReadGlobal<DWORD>(camera + 0xAC), ReadGlobal<DWORD>(camera + 0xA8), ReadGlobal<DWORD>(camera + 0xA4)},
-            ReadGlobal<DWORD>(camera + 0xB0), ReadGlobal<DWORD>(camera + 0xC0), ReadGlobal<DWORD>(camera + 0xC4),
-            ReadGlobal<DWORD>(0x97239C) != 0, true};
+    return {ReadGlobal<BYTE>(vc::A(0xA0DB7C)), ReadGlobal<BYTE>(vc::A(0xA0DBA4)), ReadGlobal<WORD>(vc::A(0xA0DA4C)),
+            ReadGlobal<short>(vc::A(0xA0DABA)), ReadGlobal<short>(vc::A(0xA0DA3E)),
+            ReadGlobal<float>(vc::A(0x9757E0)), ReadGlobal<float>(vc::A(0x9B3AAC)),
+            {ReadGlobal<DWORD>(vc::A(0xA09EA8)), ReadGlobal<DWORD>(vc::A(0xA0CD80)), ReadGlobal<DWORD>(vc::A(0x975D24))},
+            {ReadGlobal<DWORD>(vc::A(0xA0A968)), ReadGlobal<DWORD>(vc::A(0x97C210)), ReadGlobal<DWORD>(vc::A(0x9B3E04))},
+            ReadGlobal<DWORD>(vc::A(0x9756B4)), ReadGlobal<float>(vc::A(0xA0CDD8)),
+            {ReadGlobal<DWORD>(vc::A(camera) + 0xAC), ReadGlobal<DWORD>(vc::A(camera) + 0xA8), ReadGlobal<DWORD>(vc::A(camera) + 0xA4)},
+            ReadGlobal<DWORD>(vc::A(camera) + 0xB0), ReadGlobal<DWORD>(vc::A(camera) + 0xC0), ReadGlobal<DWORD>(vc::A(camera) + 0xC4),
+            ReadGlobal<DWORD>(vc::A(0x97239C)) != 0, true};
 }
 
 void ReadGameplay(jp::GameplayState& state, const BYTE* player, const BYTE* vehicle);
@@ -1290,9 +1322,11 @@ LONG RebaseCheckpointDirectory() {
     constexpr DWORD rootAddress = 0x689D48, directoryAddress = 0x7F6C20;
     constexpr std::size_t capacity = 128;
     constexpr BYTE initBytes[]{0x68, 0x80, 0, 0, 0, 0x68, 0x48, 0x9D, 0x68, 0};
+    constexpr BYTE initBytesIntl[]{0x68, 0x80, 0, 0, 0, 0x68, 0x50, 0xBD, 0x68, 0};
     constexpr BYTE setBytes[]{0x56, 0x57, 0x68, 0x48, 0x9D, 0x68, 0, 0x68, 0x20, 0x6C, 0x7F, 0};
-    if (std::memcmp(reinterpret_cast<const void*>(initializeDirectory), initBytes, sizeof initBytes) ||
-        std::memcmp(reinterpret_cast<const void*>(setDirectory), setBytes, sizeof setBytes))
+    constexpr BYTE setBytesIntl[]{0x56, 0x57, 0x68, 0x50, 0xBD, 0x68, 0, 0x68, 0x18, 0x9C, 0x7F, 0};
+    if (!MatchSig(initializeDirectory, initBytes, initBytesIntl) ||
+        !MatchSig(setDirectory, setBytes, setBytesIntl))
         return -1;
 
     char executable[MAX_PATH]{};
@@ -1304,8 +1338,8 @@ LONG RebaseCheckpointDirectory() {
         return -1;
     *++end = '\0';
     const std::size_t localLength = end - executable;
-    auto* root = reinterpret_cast<char*>(rootAddress);
-    const auto* directory = reinterpret_cast<const char*>(directoryAddress);
+    auto* root = reinterpret_cast<char*>(vc::A(rootAddress));
+    const auto* directory = reinterpret_cast<const char*>(vc::A(directoryAddress));
     const auto rootLength = strnlen_s(root, capacity);
     const auto directoryLength = strnlen_s(directory, capacity);
     if (rootLength == localLength && !_strnicmp(root, executable, localLength))
@@ -1328,37 +1362,38 @@ LONG RebaseCheckpointDirectory() {
     char subdirectory[capacity]{};
     std::memcpy(subdirectory, relative.data(), relative.size());
     std::memcpy(root, executable, localLength + 1);
-    reinterpret_cast<void (__cdecl*)(const char*)>(setDirectory)(subdirectory);
+    reinterpret_cast<void (__cdecl*)(const char*)>(vc::A(setDirectory))(subdirectory);
     return 1;
 }
 
 void ReadScripts(jp::MemoryTelemetry& sample, DWORD gameMs, const BYTE* player) {
-    constexpr DWORD cellSignature = 0x251C3, timerSignature = 0x28CAF;
+    const DWORD cellSignature = vc::CellSignature(), timerSignature = vc::TimerSignature();
+    const DWORD cooldownSignature = vc::CooldownSignature(), mainScriptSize = vc::MissionScriptBase();
     constexpr BYTE cellName[]{0xA4, 0x03, 'C', 'E', 'L', 'L', 0, 0xFB};
     constexpr BYTE timerCode[]{0xBD, 0x01, 0x02, 0x2C, 0x06, 0x84, 0x00, 0x02, 0x30, 0x06,
                                0x02, 0x2C, 0x06, 0x60, 0x00, 0x02, 0x30, 0x06, 0x02, 0x28, 0x06};
     constexpr BYTE cooldownCode[]{0x1C, 0x00, 0x02, 0x30, 0x06, 0x02, 0x78, 0x12};
-    const auto missionOffset = ReadGlobal<DWORD>(jp::onMissionOffset);
-    if (missionOffset && missionOffset <= jp::mainScriptSize - sizeof(LONG)) {
-        sample.missionFlag = ReadGlobal<LONG>(jp::scriptSpace + missionOffset);
+    const auto missionOffset = ReadGlobal<DWORD>(vc::A(jp::onMissionOffset));
+    if (missionOffset && missionOffset <= mainScriptSize - sizeof(LONG)) {
+        sample.missionFlag = ReadGlobal<LONG>(vc::A(jp::scriptSpace) + missionOffset);
         sample.missionFlagValid = true;
     }
     const auto* markerEntity = player;
     if (player[0x3AC]) {
         const auto* vehicle = GetOccupiedVehicle(player);
-        const auto* pool = ReadGlobal<const Pool*>(jp::vehiclePoolPointer);
+        const auto* pool = ReadGlobal<const Pool*>(vc::A(jp::vehiclePoolPointer));
         markerEntity = OccupiesPoolSlot(pool, vehicle, jp::vehicleStride) ? vehicle : nullptr;
     }
     const bool readMarkers = markerEntity && missionOffset == 0x4E4 && sample.missionFlag == 0 &&
-        !ReadGlobal<BYTE>(jp::cutsceneWorld) && !ReadGlobal<BYTE>(jp::cutsceneRunning) &&
-        ReadGlobal<BYTE>(jp::retailReplayMode) != jp::retailPlaybackMode;
-    const std::span mainScript(reinterpret_cast<const BYTE*>(jp::scriptSpace), jp::mainScriptSize);
-    const auto advanceMs = std::floor(1000.0 / 30 * ReadGlobal<float>(jp::timeScale));
+        !ReadGlobal<BYTE>(vc::A(jp::cutsceneWorld)) && !ReadGlobal<BYTE>(vc::A(jp::cutsceneRunning)) &&
+        ReadGlobal<BYTE>(vc::A(jp::retailReplayMode)) != jp::retailPlaybackMode;
+    const std::span mainScript(reinterpret_cast<const BYTE*>(vc::A(jp::scriptSpace)), mainScriptSize);
+    const auto advanceMs = std::floor(1000.0 / 30 * ReadGlobal<float>(vc::A(jp::timeScale)));
     float nearestMarker = nearbyDistanceSquared;
     jp::ScriptTelemetry cell{};
-    auto address = ReadGlobal<DWORD>(jp::activeScriptHead);
+    auto address = ReadGlobal<DWORD>(vc::A(jp::activeScriptHead));
     for (unsigned i = 0; address && i < jp::scriptPoolSize; ++i) {
-        const auto offset = address - jp::scriptArray;
+        const auto offset = address - vc::A(jp::scriptArray);
         if (offset >= jp::scriptPoolSize * jp::scriptStride || offset % jp::scriptStride)
             break;
         const auto* script = reinterpret_cast<const BYTE*>(address);
@@ -1368,7 +1403,7 @@ void ReadScripts(jp::MemoryTelemetry& sample, DWORD gameMs, const BYTE* player) 
         const auto ip = ReadField<DWORD>(script, 0x10);
         if (ip > jp::scriptSpaceSize - sizeof(WORD))
             continue;
-        if (readMarkers && ip < jp::mainScriptSize) {
+        if (readMarkers && ip < mainScriptSize) {
             if (const auto position = jp::MissionMarkerPosition(mainScript, ip)) {
                 float distance = 0;
                 for (unsigned axis = 0; axis < position->size(); ++axis) {
@@ -1394,7 +1429,7 @@ void ReadScripts(jp::MemoryTelemetry& sample, DWORD gameMs, const BYTE* player) 
         auto& active = isCell ? cell : sample.scripts[sample.scriptCount++];
         std::memcpy(active.name.data(), script + 8, active.name.size() - 1);
         active.instruction = ip;
-        active.opcode = ReadGlobal<WORD>(jp::scriptSpace + ip);
+        active.opcode = ReadGlobal<WORD>(vc::A(jp::scriptSpace) + ip);
         const auto wake = ReadField<DWORD>(script, 0x7C);
         active.waitMs = wake > gameMs ? wake - gameMs : 0;
     }
@@ -1402,11 +1437,11 @@ void ReadScripts(jp::MemoryTelemetry& sample, DWORD gameMs, const BYTE* player) 
         sample.scripts[sample.scriptCount++] = cell;
     // The retail JP SCM layout is verified before interpreting CELL's globals.
     if (!cell.name[0] || missionOffset != 0x4E4 ||
-        std::memcmp(reinterpret_cast<const void*>(jp::scriptSpace + cellSignature), cellName, sizeof cellName) ||
-        std::memcmp(reinterpret_cast<const void*>(jp::scriptSpace + timerSignature), timerCode, sizeof timerCode) ||
-        std::memcmp(reinterpret_cast<const void*>(jp::scriptSpace + 0x25291), cooldownCode, sizeof cooldownCode))
+        std::memcmp(reinterpret_cast<const void*>(vc::A(jp::scriptSpace) + cellSignature), cellName, sizeof cellName - 1) ||
+        std::memcmp(reinterpret_cast<const void*>(vc::A(jp::scriptSpace) + timerSignature), timerCode, sizeof timerCode) ||
+        std::memcmp(reinterpret_cast<const void*>(vc::A(jp::scriptSpace) + cooldownSignature), cooldownCode, sizeof cooldownCode))
         return;
-    const auto variable = [](DWORD offset) { return ReadGlobal<DWORD>(jp::scriptSpace + offset); };
+    const auto variable = [](DWORD offset) { return ReadGlobal<DWORD>(vc::A(jp::scriptSpace) + offset); };
     auto& phone = sample.phone;
     phone.startMs = variable(0x628);
     phone.delayMs = variable(0x1278);
@@ -1431,12 +1466,12 @@ void ReadScripts(jp::MemoryTelemetry& sample, DWORD gameMs, const BYTE* player) 
 }
 
 void ReadDialogue(jp::MemoryTelemetry& sample, DWORD cursor) {
-    if (!ReadGlobal<BYTE>(missionAudioManager))
+    if (!ReadGlobal<BYTE>(vc::A(missionAudioManager)))
         return;
     for (unsigned i = 0; i < sample.dialogue.size(); ++i) {
         auto& voice = sample.dialogue[i];
-        const auto id = ReadGlobal<DWORD>(missionAudioManager + missionAudioIdOffset + i * 4);
-        const auto state = ReadGlobal<BYTE>(missionAudioManager + missionAudioStateOffset + i);
+        const auto id = ReadGlobal<DWORD>(vc::A(missionAudioManager) + missionAudioIdOffset + i * 4);
+        const auto state = ReadGlobal<BYTE>(vc::A(missionAudioManager) + missionAudioStateOffset + i);
         if (state == 2)
             voice.state = jp::DialogueState::Finished;
         if (id >= 103 && id <= 1223) {
@@ -1481,11 +1516,11 @@ jp::MemoryTelemetry ReadMemoryTelemetry(DWORD gameMs, DWORD cursor, const BYTE* 
         return sample;
     ReadScripts(sample, gameMs, player);
     ReadDialogue(sample, cursor);
-    const auto* pool = ReadGlobal<const Pool*>(jp::vehiclePoolPointer);
+    const auto* pool = ReadGlobal<const Pool*>(vc::A(jp::vehiclePoolPointer));
     for (unsigned i = 0; i < sample.vehicles.size(); ++i) {
         auto& kept = sample.vehicles[i];
-        kept.pointer = ReadGlobal<DWORD>(jp::keptVehicles + i * sizeof(DWORD));
-        kept.registeredMs = ReadGlobal<DWORD>(jp::keptVehicleTimes + i * sizeof(DWORD));
+        kept.pointer = ReadGlobal<DWORD>(vc::A(jp::keptVehicles) + i * sizeof(DWORD));
+        kept.registeredMs = ReadGlobal<DWORD>(vc::A(jp::keptVehicleTimes) + i * sizeof(DWORD));
         const auto* vehicle = reinterpret_cast<const BYTE*>(kept.pointer);
         if (!OccupiesPoolSlot(pool, vehicle, jp::vehicleStride))
             continue;
@@ -1493,7 +1528,7 @@ jp::MemoryTelemetry ReadMemoryTelemetry(DWORD gameMs, DWORD cursor, const BYTE* 
         kept.ageMs = gameMs - kept.registeredMs;
         kept.model = ReadField<WORD>(vehicle, 0x5C);
         if (kept.model >= 130 && kept.model <= 236) {
-            const auto* model = ReadGlobal<const BYTE*>(jp::modelInfoTable + kept.model * sizeof(DWORD));
+            const auto* model = ReadGlobal<const BYTE*>(vc::A(jp::modelInfoTable) + kept.model * sizeof(DWORD));
             if (model)
                 std::memcpy(kept.name.data(), model + 4, kept.name.size() - 1);
         }
@@ -1510,12 +1545,12 @@ void PublishLiveTelemetry(bool advancing, bool trackDialogueClock) {
         return;
     jp::LiveTelemetry sample{};
     sample.cursor = jp::Read(report->controlCursor);
-    sample.timerFrame = ReadGlobal<LONG>(jp::frameCounter);
-    sample.retailPlaying = ReadGlobal<BYTE>(jp::retailReplayMode) == jp::retailPlaybackMode;
+    sample.timerFrame = ReadGlobal<LONG>(vc::A(jp::frameCounter));
+    sample.retailPlaying = ReadGlobal<BYTE>(vc::A(jp::retailReplayMode)) == jp::retailPlaybackMode;
     if (advancing && !sample.retailPlaying) {
-        const auto gameMs = ReadGlobal<DWORD>(jp::gameClock);
-        const auto mask = ReadGlobal<WORD>(jp::playerControlsDisabled);
-        sample.player = ReadGameplayTelemetry(gameMs, mask, ReadGlobal<BYTE>(jp::cutsceneWorld) != 0);
+        const auto gameMs = ReadGlobal<DWORD>(vc::A(jp::gameClock));
+        const auto mask = ReadGlobal<WORD>((vc::A(jp::controllerNew) + 0xF0));
+        sample.player = ReadGameplayTelemetry(gameMs, mask, ReadGlobal<BYTE>(vc::A(jp::cutsceneWorld)) != 0);
         // Native running uses Miles playback position. The simulated deadline
         // applies to controlled authoring and deterministic review only.
         sample.memory = ReadMemoryTelemetry(gameMs, trackDialogueClock ? static_cast<DWORD>(sample.cursor) : 0,
@@ -1536,19 +1571,19 @@ void PublishControlBoundary() {
     const bool restoring = InterlockedCompareExchange(&report->controlRestorePending,
         jp::RestoreApplying, jp::RestoreQueued) == jp::RestoreQueued;
     const bool force = jp::Read(report->controlForceSample) != 0;
-    const auto frame = *reinterpret_cast<const LONG*>(jp::frameCounter);
-    const auto time = *reinterpret_cast<const LONG*>(jp::gameClock);
+    const auto frame = *reinterpret_cast<const LONG*>(vc::A(jp::frameCounter));
+    const auto time = *reinterpret_cast<const LONG*>(vc::A(jp::gameClock));
     if (force)
         InterlockedExchange(&report->rngTraceActive, 0);
     if (restoring || force)
         ResetKeyboardQueue();
     jp::WorldDiagnostic rng{};
     ReadRng(rng);
-    const bool retailPlaying = ReadGlobal<BYTE>(jp::retailReplayMode) == jp::retailPlaybackMode;
-    const auto controlMask = retailPlaying ? WORD{} : ReadGlobal<WORD>(jp::playerControlsDisabled);
-    const bool cutsceneOnly = !retailPlaying && ReadGlobal<BYTE>(jp::cutsceneWorld) != 0;
+    const bool retailPlaying = ReadGlobal<BYTE>(vc::A(jp::retailReplayMode)) == jp::retailPlaybackMode;
+    const auto controlMask = retailPlaying ? WORD{} : ReadGlobal<WORD>((vc::A(jp::controllerNew) + 0xF0));
+    const bool cutsceneOnly = !retailPlaying && ReadGlobal<BYTE>(vc::A(jp::cutsceneWorld)) != 0;
     const bool cdLastSectorValid = CdLastSectorLayoutMatches();
-    const auto lastSector = cdLastSectorValid ? ReadGlobal<DWORD>(cdLastSector) : 0;
+    const auto lastSector = cdLastSectorValid ? ReadGlobal<DWORD>(vc::A(cdLastSector)) : 0;
     auto& boundary = report->controlBoundary;
     if (!restoring && !force &&
         jp::Read(report->controlParked) && boundary.timerFrame == frame &&
@@ -1579,7 +1614,7 @@ void PublishControlBoundary() {
     const auto* player = boundary.gameplayDigestValid ? GetPlayer() : nullptr;
     if (player) {
         const auto* vehicle = GetOccupiedVehicle(player);
-        const auto* pool = *reinterpret_cast<const Pool* const*>(jp::vehiclePoolPointer);
+        const auto* pool = *reinterpret_cast<const Pool* const*>(vc::A(jp::vehiclePoolPointer));
         jp::GameplayState gameplay;
         ReadGameplay(gameplay, player, OccupiesPoolSlot(pool, vehicle, jp::vehicleStride) ? vehicle : nullptr);
         // A parked sample has no population-service call.
@@ -1588,7 +1623,7 @@ void PublishControlBoundary() {
     }
     if (restoring) {
         const auto& restore = report->controlRestore;
-        auto* diskPosition = cdLastSectorValid ? reinterpret_cast<volatile LONG*>(cdLastSector) : nullptr;
+        auto* diskPosition = cdLastSectorValid ? reinterpret_cast<volatile LONG*>(vc::A(cdLastSector)) : nullptr;
         bool accepted = ApplyCheckpoint(restore, boundary, restore.restoreRng ? RngRecord() : nullptr,
                                         diskPosition);
         if (accepted && report->rebaseCheckpointDirectory) {
@@ -1633,9 +1668,9 @@ jp::AutomobileState ReadAutomobile(const BYTE* vehicle) {
     constexpr BYTE padHistory[]{0x66, 0x89, 0x51, 0x54, 0x8B, 0x41, 0x68};
     constexpr BYTE wheelContact[]{0xC7, 0x84, 0x95, 0xA4, 0x04, 0x00, 0x00};
     static const bool matches =
-        std::memcmp(reinterpret_cast<const void*>(0x588E23), steering, sizeof steering) == 0 &&
-        std::memcmp(reinterpret_cast<const void*>(0x4AA950), padHistory, sizeof padHistory) == 0 &&
-        std::memcmp(reinterpret_cast<const void*>(0x595A3A), wheelContact, sizeof wheelContact) == 0;
+        MatchSigSame(0x588E23, steering) &&
+        MatchSigSame(0x4AA950, padHistory) &&
+        MatchSigSame(0x595A3A, wheelContact);
     if (!matches || ReadField<DWORD>(vehicle, 0x29C) != 0)
         return {};
 
@@ -1648,15 +1683,15 @@ jp::AutomobileState ReadAutomobile(const BYTE* vehicle) {
     state.steeringHistory = ReadGlobal<decltype(state.steeringHistory)>(pad + 0x54);
     state.steeringHistoryIndex = ReadGlobal<DWORD>(pad + 0x68);
     state.padMode = ReadGlobal<WORD>(pad + 0xEC);
-    state.controlMask = ReadGlobal<WORD>(jp::playerControlsDisabled);
+    state.controlMask = ReadGlobal<WORD>((vc::A(jp::controllerNew) + 0xF0));
     state.valid = true;
     return state;
 }
 
 void ReadGameplay(jp::GameplayState& state, const BYTE* player, const BYTE* vehicle) {
     state = {};
-    state.timerFrame = *reinterpret_cast<const DWORD*>(jp::frameCounter);
-    state.gameMs = *reinterpret_cast<const DWORD*>(jp::gameClock);
+    state.timerFrame = *reinterpret_cast<const DWORD*>(vc::A(jp::frameCounter));
+    state.gameMs = *reinterpret_cast<const DWORD*>(vc::A(jp::gameClock));
     ReadMatrix(player, state.matrix);
     state.populationBranch = populationBranch;
     state.lighting = ReadSceneLighting();
@@ -1670,7 +1705,7 @@ void ReadGameplay(jp::GameplayState& state, const BYTE* player, const BYTE* vehi
 }
 
 void TraceGameplay(jp::GameplayPhase phase) {
-    if (!activeGameplayTrace || ReadGlobal<BYTE>(jp::retailReplayMode) == jp::retailPlaybackMode)
+    if (!activeGameplayTrace || ReadGlobal<BYTE>(vc::A(jp::retailReplayMode)) == jp::retailPlaybackMode)
         return;
     if (const auto player = GetPlayer()) {
         jp::GameplayState sample;
@@ -1687,7 +1722,7 @@ jp::AutomobilePhysicsState ReadAutomobilePhysics(const BYTE* car) {
     state.suspension = ReadField<decltype(state.suspension)>(car, 0x484);
     state.previousSuspension = ReadField<decltype(state.previousSuspension)>(car, 0x494);
     state.contact = ReadField<decltype(state.contact)>(car, 0x4A4);
-    state.timeStep = ReadGlobal<DWORD>(jp::timeStep);
+    state.timeStep = ReadGlobal<DWORD>(vc::A(jp::timeStep));
     state.entityFlags = ReadField<decltype(state.entityFlags)>(car, 0x50);
     state.engineGearChange = (ReadField<BYTE>(car, 0x1FC) & 0x80) != 0;
     return state;
@@ -1711,24 +1746,27 @@ void __fastcall TraceAutomobilePhysics(BYTE* car, void*) {
         }
     }
     using OriginalCall = void (__thiscall*)(BYTE*);
-    reinterpret_cast<OriginalCall>(automobilePhysicsTargets[static_cast<unsigned>(phase)])(car);
+    reinterpret_cast<OriginalCall>(vc::A(automobilePhysicsTargets[static_cast<unsigned>(phase)]))(car);
     if (event)
         event->after = ReadAutomobilePhysics(car);
 }
 
 bool BeginAutomobilePhysicsTrace(DWORD& protection) {
     if (!activeGameplayTrace || !report->traceAutomobilePhysics ||
-        ReadGlobal<BYTE>(jp::retailReplayMode) == jp::retailPlaybackMode)
+        ReadGlobal<BYTE>(vc::A(jp::retailReplayMode)) == jp::retailPlaybackMode)
         return false;
     const auto player = GetPlayer();
     const auto car = player ? GetOccupiedVehicle(player) : nullptr;
-    if (!car || ReadField<DWORD>(car, 0) != automobileVtable)
+    const DWORD vtable = vc::A(automobileVtable);
+    if (!car || ReadField<DWORD>(car, 0) != vtable)
         return false;
 
-    auto* slots = reinterpret_cast<DWORD*>(automobileVtable + 0x20);
-    constexpr auto size = sizeof automobilePhysicsTargets;
-    // The JP constructor uses this vtable. Its three world calls have no stack arguments.
-    if (std::memcmp(slots, automobilePhysicsTargets, size) != 0)
+    const DWORD targets[3]{vc::A(automobilePhysicsTargets[0]), vc::A(automobilePhysicsTargets[1]),
+                           vc::A(automobilePhysicsTargets[2])};
+    auto* slots = reinterpret_cast<DWORD*>(vtable + 0x20);
+    constexpr auto size = sizeof targets;
+    // The constructor uses this vtable. Its three world calls have no stack arguments.
+    if (std::memcmp(slots, targets, size) != 0)
         return false;
     if (!VirtualProtect(slots, size, PAGE_READWRITE, &protection))
         return false;
@@ -1745,9 +1783,11 @@ bool BeginAutomobilePhysicsTrace(DWORD& protection) {
 void EndAutomobilePhysicsTrace(DWORD protection) {
     activeAutomobilePhysics = nullptr;
     tracedAutomobile = nullptr;
-    auto* slots = reinterpret_cast<DWORD*>(automobileVtable + 0x20);
-    constexpr auto size = sizeof automobilePhysicsTargets;
-    std::memcpy(slots, automobilePhysicsTargets, size);
+    const DWORD targets[3]{vc::A(automobilePhysicsTargets[0]), vc::A(automobilePhysicsTargets[1]),
+                           vc::A(automobilePhysicsTargets[2])};
+    auto* slots = reinterpret_cast<DWORD*>(vc::A(automobileVtable) + 0x20);
+    constexpr auto size = sizeof targets;
+    std::memcpy(slots, targets, size);
     DWORD ignored;
     VirtualProtect(slots, size, protection, &ignored);
 }
@@ -1765,7 +1805,7 @@ bool ReadPlayer(jp::PlayerState& state) {
 
 bool ReadPlaybackPlayer(jp::PlayerState& state) {
     if ((!report->retailTest.active && !report->movieRetailEnabled) ||
-        ReadGlobal<BYTE>(jp::retailReplayMode) != jp::retailPlaybackMode) {
+        ReadGlobal<BYTE>(vc::A(jp::retailReplayMode)) != jp::retailPlaybackMode) {
         if (ReadPlayer(state))
             return true;
         if (!report->startup.opening.enabled)
@@ -1773,8 +1813,8 @@ bool ReadPlaybackPlayer(jp::PlayerState& state) {
     }
     // Retail replay or the first opening frames can lack an ordinary player sample.
     state = {};
-    state.timerFrame = ReadGlobal<DWORD>(jp::frameCounter);
-    state.gameMs = ReadGlobal<DWORD>(jp::gameClock);
+    state.timerFrame = ReadGlobal<DWORD>(vc::A(jp::frameCounter));
+    state.gameMs = ReadGlobal<DWORD>(vc::A(jp::gameClock));
     state.populationBranch = populationBranch;
     ReadRng(state.afterIdle);
     return true;
@@ -1783,7 +1823,7 @@ bool ReadPlaybackPlayer(jp::PlayerState& state) {
 LONG CheckRestore(LONG command) {
     if (command != jp::PlaybackArmed)
         return command;
-    const auto frame = *reinterpret_cast<const DWORD*>(jp::frameCounter);
+    const auto frame = *reinterpret_cast<const DWORD*>(vc::A(jp::frameCounter));
     const auto previous = lastArmedFrame;
     lastArmedFrame = frame;
     if (!jp::Read(report->armed)) {
@@ -1797,7 +1837,7 @@ LONG CheckRestore(LONG command) {
         InterlockedExchange(&report->beforeRestoreSeedValid, static_cast<LONG>(rng.rngValid));
         return command;
     }
-    if (*reinterpret_cast<const DWORD*>(jp::gameClock) !=
+    if (*reinterpret_cast<const DWORD*>(vc::A(jp::gameClock)) !=
         static_cast<DWORD>(jp::Read(report->restoreGameMs))) {
         InterlockedExchange(&report->command, jp::Run);
         InterlockedExchange(&report->playbackError, 4);
@@ -1831,10 +1871,10 @@ void CaptureInput(bool frontend) {
     if (index >= jp::captureLimit)
         return;
     auto& frame = report->inputs[index];
-    frame.timerFrame = *reinterpret_cast<const DWORD*>(jp::frameCounter);
+    frame.timerFrame = *reinterpret_cast<const DWORD*>(vc::A(jp::frameCounter));
     frame.frontend = frontend;
-    frame.userPause = *reinterpret_cast<const BYTE*>(jp::userPause);
-    frame.codePause = *reinterpret_cast<const BYTE*>(jp::codePause);
+    frame.userPause = *reinterpret_cast<const BYTE*>(vc::A(jp::userPause));
+    frame.codePause = *reinterpret_cast<const BYTE*>(vc::A(jp::codePause));
     auto& input = frame.input;
     TransferInput(input);
     // The standalone menu loop can run thousands of times per second.
@@ -1849,12 +1889,12 @@ void CaptureInput(bool frontend) {
 
 BOOL WINAPI TimerCounter(LARGE_INTEGER* value) {
     using Counter = BOOL (WINAPI*)(LARGE_INTEGER*);
-    const auto original = *reinterpret_cast<Counter*>(jp::counterImport);
+    const auto original = *reinterpret_cast<Counter*>(vc::A(jp::counterImport));
     const auto success = original(value);
     bool virtualApplied = false;
     bool tracedApplied = false;
     if (success && sampleVirtualClock) {
-        const auto divisor = *reinterpret_cast<const DWORD*>(jp::timerTicksPerMs);
+        const auto divisor = *reinterpret_cast<const DWORD*>(vc::A(jp::timerTicksPerMs));
         if (divisor && divisor <= 1'000'000) {
             const auto numerator = static_cast<std::uint64_t>(divisor) * 1000 + clockRemainder;
             const auto ticks = static_cast<LONG>(numerator / 30);
@@ -1862,7 +1902,7 @@ BOOL WINAPI TimerCounter(LARGE_INTEGER* value) {
             // The retail timer subtracts this baseline immediately after this call.
             // Keeping the returned counter real also keeps the next wall frame anchored.
             auto baseline = value->QuadPart - ticks;
-            std::memcpy(reinterpret_cast<void*>(jp::previousCounter), &baseline, sizeof baseline);
+            std::memcpy(reinterpret_cast<void*>(vc::A(jp::previousCounter)), &baseline, sizeof baseline);
             InterlockedExchange(&report->clockTicks, ticks);
             InterlockedExchange(&report->ticksPerMs, static_cast<LONG>(divisor));
             InterlockedIncrement(&report->clockSamples);
@@ -1873,30 +1913,30 @@ BOOL WINAPI TimerCounter(LARGE_INTEGER* value) {
     }
     if (success && observedRetailTimer) {
         auto& timer = *observedRetailTimer;
-        const auto divisor = ReadGlobal<DWORD>(jp::timerTicksPerMs);
+        const auto divisor = ReadGlobal<DWORD>(vc::A(jp::timerTicksPerMs));
         if (replayClock && !timer.clockTraceMismatch) {
             const auto* expected = replayClock->Match(timer.updates, replayClockSite, divisor);
-            const auto ticks = static_cast<DWORD>(value->LowPart) - ReadGlobal<DWORD>(jp::previousCounter);
+            const auto ticks = static_cast<DWORD>(value->LowPart) - ReadGlobal<DWORD>(vc::A(jp::previousCounter));
             if (!expected || (timer.updates == 0 && (!virtualApplied || ticks != expected->ticks)) ||
                 (timer.updates != 0 && sampleVirtualClock)) {
                 timer.clockTraceMismatch = timer.updates + 1;
             } else if (timer.updates != 0) {
                 // Replace only the elapsed input. Retail computes scaling, truncation and clamping.
                 const auto baseline = value->QuadPart - expected->ticks;
-                std::memcpy(reinterpret_cast<void*>(jp::previousCounter), &baseline, sizeof baseline);
+                std::memcpy(reinterpret_cast<void*>(vc::A(jp::previousCounter)), &baseline, sizeof baseline);
                 tracedApplied = true;
             }
         }
-        const auto before = ReadGlobal<DWORD>(jp::frameCounter);
+        const auto before = ReadGlobal<DWORD>(vc::A(jp::frameCounter));
         if (timer.capture && timer.updates < jp::retailTimerCapacity) {
             auto& sample = timer.samples[timer.updates];
             sample.frameBefore = before;
-            sample.msBefore = ReadGlobal<DWORD>(jp::gameClock);
+            sample.msBefore = ReadGlobal<DWORD>(vc::A(jp::gameClock));
             // Match the low-DWORD subtraction and 31-bit mask in JP at 0x4D08C3.
             sample.elapsedTicks = (static_cast<DWORD>(value->LowPart) -
-                                   ReadGlobal<DWORD>(jp::previousCounter)) & 0x7fff'ffff;
+                                   ReadGlobal<DWORD>(vc::A(jp::previousCounter))) & 0x7fff'ffff;
             sample.ticksPerMs = divisor;
-            sample.timeScaleBits = ReadGlobal<DWORD>(jp::timeScale);
+            sample.timeScaleBits = ReadGlobal<DWORD>(vc::A(jp::timeScale));
             sample.virtualClock = virtualApplied;
             sample.tracedClock = tracedApplied;
         }
@@ -1908,16 +1948,18 @@ BOOL WINAPI TimerCounter(LARGE_INTEGER* value) {
 bool InstallClockHook() {
     if (clockHookInstalled)
         return true;
-    auto code = reinterpret_cast<BYTE*>(jp::timerCounterCall);
+    const DWORD timerCallSite = vc::A(jp::timerCounterCall);
+    auto code = reinterpret_cast<BYTE*>(timerCallSite);
     constexpr BYTE increment[]{0xFF, 0x05, 0xA8, 0xA8, 0xA0, 0x00};
-    if (code[0] != 0xFF || code[1] != 0x15 || ReadField<DWORD>(code, 2) != jp::counterImport ||
-        std::memcmp(reinterpret_cast<const void*>(0x4D0C35), increment, sizeof increment) != 0)
+    constexpr BYTE incrementIntl[]{0xFF, 0x05, 0x98, 0xD8, 0xA0, 0x00};
+    if (code[0] != 0xFF || code[1] != 0x15 || ReadField<DWORD>(code, 2) != vc::A(jp::counterImport) ||
+        !MatchSig(0x4D0C35, increment, incrementIntl))
         return false;
     DWORD protection;
     constexpr SIZE_T size = 6;
     if (!VirtualProtect(code, size, PAGE_EXECUTE_READWRITE, &protection))
         return false;
-    const DWORD displacement = reinterpret_cast<DWORD>(TimerCounter) - jp::timerCounterCall - 5;
+    const DWORD displacement = reinterpret_cast<DWORD>(TimerCounter) - timerCallSite - 5;
     code[0] = 0xE8;
     std::memcpy(code + 1, &displacement, sizeof displacement);
     code[5] = 0x90;
@@ -1948,53 +1990,53 @@ jp::PedStreamState ReadPedStreamState(bool sampleModels = true) {
                     modelInfo = 0x92A4D0, modelLoadState = 0x94ADE0;
     constexpr LONG groupCount = 67, modelCount = 6500;
     jp::PedStreamState state{};
-    state.countdown = ReadGlobal<LONG>(pedStreamingCountdown);
-    state.initialized = ReadGlobal<BYTE>(0x6F4760) != 0;
-    state.group = ReadGlobal<LONG>(groupAddress);
-    state.selectedCount = ReadGlobal<LONG>(0x97C348);
-    state.requests = ReadGlobal<LONG>(streamingRequests);
-    state.channelError = ReadGlobal<LONG>(streamingChannelError);
-    state.channelState[0] = ReadGlobal<LONG>(streamingChannelState);
-    state.channelState[1] = ReadGlobal<LONG>(streamingChannelState + streamingChannelStride);
+    state.countdown = ReadGlobal<LONG>(vc::A(pedStreamingCountdown));
+    state.initialized = ReadGlobal<BYTE>(vc::A(0x6F4760)) != 0;
+    state.group = ReadGlobal<LONG>(vc::A(groupAddress));
+    state.selectedCount = ReadGlobal<LONG>(vc::A(0x97C348));
+    state.requests = ReadGlobal<LONG>(vc::A(streamingRequests));
+    state.channelError = ReadGlobal<LONG>(vc::A(streamingChannelError));
+    state.channelState[0] = ReadGlobal<LONG>(vc::A(streamingChannelState));
+    state.channelState[1] = ReadGlobal<LONG>(vc::A(streamingChannelState) + streamingChannelStride);
     state.groupValid = state.group >= 0 && state.group < groupCount;
     state.sampledModels = sampleModels;
     if (!sampleModels)
         return state;
     for (unsigned i = 0; i < jp::pedStreamSlots; ++i) {
         auto& slot = state.slots[i];
-        slot.selected = ReadGlobal<BYTE>(selected + i) != 0;
+        slot.selected = ReadGlobal<BYTE>(vc::A(selected) + i) != 0;
         slot.model = slot.references = slot.loadState = -1;
         if (!slot.selected || !state.groupValid)
             continue;
         const auto index = static_cast<DWORD>(state.group) * jp::pedStreamSlots + i;
-        slot.model = ReadGlobal<LONG>(groupModels + index * 4);
+        slot.model = ReadGlobal<LONG>(vc::A(groupModels) + index * 4);
         if (slot.model >= 0 && slot.model < modelCount) {
             const auto model = static_cast<DWORD>(slot.model);
-            const auto* info = ReadGlobal<const BYTE*>(modelInfo + model * 4);
+            const auto* info = ReadGlobal<const BYTE*>(vc::A(modelInfo) + model * 4);
             if (info)
                 slot.references = ReadField<WORD>(info, 0x24);
-            slot.loadState = ReadGlobal<BYTE>(modelLoadState + model * 20);
+            slot.loadState = ReadGlobal<BYTE>(vc::A(modelLoadState) + model * 20);
         }
     }
     return state;
 }
 
 void __cdecl StreamingGate(const void* position) {
-    reinterpret_cast<StreamingCall>(jp::pedStreamingGate.target)(position);
+    reinterpret_cast<StreamingCall>(vc::A(jp::pedStreamingGate.target))(position);
     if (!streamingFrame || report->pedStream.mode == jp::PedStreamMode::Boundaries)
         return;
     auto& frame = *streamingFrame;
     ++frame.gateCalls;
-    frame.gateRequests = ReadGlobal<LONG>(streamingRequests);
-    frame.gateArea = ReadGlobal<LONG>(streamingArea);
-    frame.gateDisabled = ReadGlobal<BYTE>(streamingDisabled);
-    frame.gateCutscene = ReadGlobal<BYTE>(streamingCutscene);
-    frame.gatePriority = ReadGlobal<BYTE>(streamingPriority);
-    frame.gateReplay = ReadGlobal<BYTE>(jp::retailReplayMode);
+    frame.gateRequests = ReadGlobal<LONG>(vc::A(streamingRequests));
+    frame.gateArea = ReadGlobal<LONG>(vc::A(streamingArea));
+    frame.gateDisabled = ReadGlobal<BYTE>(vc::A(streamingDisabled));
+    frame.gateCutscene = ReadGlobal<BYTE>(vc::A(streamingCutscene));
+    frame.gatePriority = ReadGlobal<BYTE>(vc::A(streamingPriority));
+    frame.gateReplay = ReadGlobal<BYTE>(vc::A(jp::retailReplayMode));
     if (report->pedStream.mode == jp::PedStreamMode::Gate) {
-        frame.gateCountdown = ReadGlobal<LONG>(pedStreamingCountdown);
-        frame.before.channelState[0] = ReadGlobal<LONG>(streamingChannelState);
-        frame.before.channelState[1] = ReadGlobal<LONG>(streamingChannelState + streamingChannelStride);
+        frame.gateCountdown = ReadGlobal<LONG>(vc::A(pedStreamingCountdown));
+        frame.before.channelState[0] = ReadGlobal<LONG>(vc::A(streamingChannelState));
+        frame.before.channelState[1] = ReadGlobal<LONG>(vc::A(streamingChannelState) + streamingChannelStride);
     }
 }
 
@@ -2003,15 +2045,16 @@ void __cdecl StreamingZone(const void* position) {
     if (frame) {
         if (++frame->zoneCalls == 1)
             frame->before = ReadPedStreamState();
-        if (reinterpret_cast<DWORD>(_ReturnAddress()) == jp::pedStreamingScene.address + 5)
+        if (reinterpret_cast<DWORD>(_ReturnAddress()) == vc::A(jp::pedStreamingScene.address) + 5)
             ++frame->sceneCalls;
     }
-    reinterpret_cast<StreamingCall>(jp::pedStreamingUpdate.target)(position);
+    reinterpret_cast<StreamingCall>(vc::A(jp::pedStreamingUpdate.target))(position);
     if (frame)
         frame->after = ReadPedStreamState();
 }
 
 bool InstallTraceCall(jp::CallSite site, DWORD callback) {
+    site = vc::Site(site);
     auto* code = reinterpret_cast<BYTE*>(site.address);
     if (code[0] != 0xE8 || site.address + 5 + ReadField<DWORD>(code, 1) != site.target)
         return false;
@@ -2032,7 +2075,7 @@ void* __cdecl TracePedFootDust(DWORD type, const void* position, const void* dir
                               void* entity, float size, const void* colour, int rotationStep,
                               int rotation, int firstFrame, int lifespan) {
     using AddParticle = decltype(&TracePedFootDust);
-    const auto add = reinterpret_cast<AddParticle>(pedFootDustSpawn.target);
+    const auto add = reinterpret_cast<AddParticle>(vc::A(pedFootDustSpawn.target));
     const auto mode = jp::Read(report->rngTraceActive);
     if (type != 0x35 || (mode != jp::RngTracePlayback && (mode != jp::RngTraceStep || !report->controlTraceRng)))
         return add(type, position, direction, entity, size, colour, rotationStep, rotation, firstFrame, lifespan);
@@ -2043,8 +2086,8 @@ void* __cdecl TracePedFootDust(DWORD type, const void* position, const void* dir
     auto& sample = trace.dust[index];
     // These are the same inputs the JP particle allocator reads for its early-out checks.
     sample = {ReadField<std::array<float, 3>>(static_cast<const BYTE*>(position), 0),
-              ReadGlobal<std::array<float, 3>>(0x7E16C0),
-              ReadGlobal<float>(0x972430 + type * 0x94 + 0x18), ReadGlobal<DWORD>(0x97D03C) != 0, false};
+              ReadGlobal<std::array<float, 3>>(vc::A(0x7E16C0)),
+              ReadGlobal<float>(vc::A(0x972430) + type * 0x94 + 0x18), ReadGlobal<DWORD>(vc::A(0x97D03C)) != 0, false};
     auto* result = add(type, position, direction, entity, size, colour, rotationStep, rotation, firstFrame, lifespan);
     sample.spawned = result != nullptr;
     return result;
@@ -2087,7 +2130,7 @@ BYTE __fastcall TraceScriptCommand(const BYTE* script, void*) {
         }
     }
     RecordScriptCommand(script);
-    return reinterpret_cast<BYTE (__thiscall*)(const BYTE*)>(executeScriptCommand.target)(script);
+    return reinterpret_cast<BYTE (__thiscall*)(const BYTE*)>(vc::A(executeScriptCommand.target))(script);
 }
 
 // Record every command the VM is about to execute when the controller asks for
@@ -2123,7 +2166,7 @@ void RecordScriptCommand(const BYTE* script) {
     const auto ip = ReadField<DWORD>(script, 0x10);
     const auto slot = list->count++;
     list->instruction[slot] = ip;
-    list->opcode[slot] = ip + sizeof(WORD) <= jp::scriptSpaceSize ? ReadGlobal<WORD>(jp::scriptSpace + ip) : 0;
+    list->opcode[slot] = ip + sizeof(WORD) <= jp::scriptSpaceSize ? ReadGlobal<WORD>(vc::A(jp::scriptSpace) + ip) : 0;
 }
 
 void __fastcall TraceModelLoaded(const BYTE* script, DWORD modelTimesFive, BYTE loaded) {
@@ -2132,7 +2175,7 @@ void __fastcall TraceModelLoaded(const BYTE* script, DWORD modelTimesFive, BYTE 
         if (index < tick->modelChecks.size())
             tick->modelChecks[index] = {static_cast<WORD>(modelTimesFive / 5), loaded != 0};
     }
-    reinterpret_cast<void (__thiscall*)(const BYTE*, BYTE)>(compareModelLoaded.target)(script, loaded);
+    reinterpret_cast<void (__thiscall*)(const BYTE*, BYTE)>(vc::A(compareModelLoaded.target))(script, loaded);
 }
 
 BYTE __fastcall TraceMissionScript(const BYTE* script, void*) {
@@ -2153,7 +2196,7 @@ BYTE __fastcall TraceMissionScript(const BYTE* script, void*) {
     const auto previousScript = tracedMissionScript;
     activeMissionScript = tick;
     tracedMissionScript = tick ? script : nullptr;
-    const auto result = reinterpret_cast<BYTE (__thiscall*)(const BYTE*)>(processScript.target)(script);
+    const auto result = reinterpret_cast<BYTE (__thiscall*)(const BYTE*)>(vc::A(processScript.target))(script);
     activeMissionScript = previous;
     tracedMissionScript = previousScript;
     if (tick)
@@ -2171,8 +2214,10 @@ unsigned InstallMissionScriptHooks() {
         // The opcode handler leaves the resolved model times five in EDX and pushes the retail result.
         constexpr BYTE modelOperand[]{0x8D, 0x14, 0x92, 0x80, 0x3C, 0x95, 0xE0, 0xAD, 0x94,
                                       0, 1, 0x75, 2, 0xB0, 1, 0x89, 0xE9, 0x50};
+        constexpr BYTE modelOperandIntl[]{0x8D, 0x14, 0x92, 0x80, 0x3C, 0x95, 0xD8, 0xDD, 0x94,
+                                          0, 1, 0x75, 2, 0xB0, 1, 0x89, 0xE9, 0x50};
         if (result == 3 &&
-            std::memcmp(reinterpret_cast<const void*>(0x458DB5), modelOperand, sizeof modelOperand) == 0 &&
+            MatchSig(0x458DB5, modelOperand, modelOperandIntl) &&
             InstallTraceCall(compareModelLoaded, reinterpret_cast<DWORD>(TraceModelLoaded)))
             result |= 4;
         return result;
@@ -2185,7 +2230,7 @@ void __fastcall RenderPreviewBlur(void* camera, void*) {
         InterlockedIncrement(&report->previewBlurSkipped);
         return;
     }
-    reinterpret_cast<void (__thiscall*)(void*)>(jp::renderMotionBlur.target)(camera);
+    reinterpret_cast<void (__thiscall*)(void*)>(vc::A(jp::renderMotionBlur.target))(camera);
 }
 
 bool InstallPreviewBlurHook() {
@@ -2206,33 +2251,33 @@ bool previewFadeUpdate;
 const BYTE* __cdecl FadeRenderRngLookup(int create) {
     if (fadeRenderRngActive)
         return reinterpret_cast<const BYTE*>(fadeRenderRngRecord.data());
-    return reinterpret_cast<RngLookup>(jp::rngTlsLookup)(create);
+    return reinterpret_cast<RngLookup>(vc::A(jp::rngTlsLookup))(create);
 }
 
 void __cdecl EndFadePreviewWorld() {
-    reinterpret_cast<void (__cdecl*)()>(renderFadeWorldEnd.target)();
+    reinterpret_cast<void (__cdecl*)()>(vc::A(renderFadeWorldEnd.target))();
     fadeRenderRngActive = false;
 }
 
 void __cdecl BuildFadePreviewList() {
-    const auto build = reinterpret_cast<void (__cdecl*)()>(renderFadeList.target);
+    const auto build = reinterpret_cast<void (__cdecl*)()>(vc::A(renderFadeList.target));
     if (!fadeRenderRngActive) {
         build();
         return;
     }
     // On a black frame retail skips this scan, including its model requests and
     // priority writes. Use the renderer's existing no-streaming path for the preview.
-    const auto disabled = reinterpret_cast<volatile BYTE*>(streamingDisabled);
-    const auto priority = reinterpret_cast<volatile BYTE*>(streamingPriority);
+    const auto disabled = reinterpret_cast<volatile BYTE*>(vc::A(streamingDisabled));
+    const auto priority = reinterpret_cast<volatile BYTE*>(vc::A(streamingPriority));
     const auto wasDisabled = *disabled;
     const auto previousPriority = *priority;
-    const auto requests = ReadGlobal<LONG>(streamingRequests);
+    const auto requests = ReadGlobal<LONG>(vc::A(streamingRequests));
     *disabled = 1;
     build();
     *priority = previousPriority;
     *disabled = wasDisabled;
     InterlockedIncrement(&report->previewFadeListBuilds);
-    if (ReadGlobal<LONG>(streamingRequests) != requests)
+    if (ReadGlobal<LONG>(vc::A(streamingRequests)) != requests)
         InterlockedIncrement(&report->previewFadeQueueChanges);
 }
 
@@ -2243,31 +2288,31 @@ void __cdecl PrepareFadePreviewEntities() {
         InterlockedIncrement(&report->previewFadePreRenderSkipped);
         return;
     }
-    reinterpret_cast<void (__cdecl*)()>(prepareFadeEntities.target)();
+    reinterpret_cast<void (__cdecl*)()>(vc::A(prepareFadeEntities.target))();
 }
 
 int __fastcall PreviewFadeStatus(void* camera, void*) {
-    const int status = reinterpret_cast<int (__thiscall*)(void*)>(renderFadeStatus.target)(camera);
+    const int status = reinterpret_cast<int (__thiscall*)(void*)>(vc::A(renderFadeStatus.target))(camera);
     if (!previewFadeUpdate || jp::Read(report->previewFadeHooks) != 1)
         return status;
     const auto* cam = static_cast<const BYTE*>(camera);
     auto& sample = report->previewFadeSample;
     sample.sampled = true;
-    sample.frame = ReadGlobal<DWORD>(jp::frameCounter);
+    sample.frame = ReadGlobal<DWORD>(vc::A(jp::frameCounter));
     sample.status = static_cast<DWORD>(status);
-    sample.alpha = ReadGlobal<BYTE>(0xA0DB26);
+    sample.alpha = ReadGlobal<BYTE>(vc::A(0xA0DB26));
     sample.direction = ReadField<WORD>(cam, 0x940);
     sample.fading = ReadField<BYTE>(cam, 0x86B) != 0;
     sample.splash = ReadField<BYTE>(cam, 0x74) != 0;
-    sample.cutscene = ReadGlobal<BYTE>(jp::cutsceneRunning) || ReadGlobal<BYTE>(jp::cutsceneWorld) ||
-        ReadGlobal<DWORD>(jp::cutsceneLoadStage);
-    sample.controlMask = ReadGlobal<WORD>(jp::playerControlsDisabled);
-    sample.black = !ReadGlobal<BYTE>(0xA0DB5B) && !ReadGlobal<BYTE>(0xA0DB31) && !ReadGlobal<BYTE>(0xA0DAFD);
+    sample.cutscene = ReadGlobal<BYTE>(vc::A(jp::cutsceneRunning)) || ReadGlobal<BYTE>(vc::A(jp::cutsceneWorld)) ||
+        ReadGlobal<DWORD>(vc::A(jp::cutsceneLoadStage));
+    sample.controlMask = ReadGlobal<WORD>((vc::A(jp::controllerNew) + 0xF0));
+    sample.black = !ReadGlobal<BYTE>(vc::A(0xA0DB5B)) && !ReadGlobal<BYTE>(vc::A(0xA0DB31)) && !ReadGlobal<BYTE>(vc::A(0xA0DAFD));
     // A mission can restore control while the camera is still holding a completed fade-out.
     const bool returning = sample.fading ? sample.direction == 1 : status == 2;
     if (!status || !returning || sample.splash || sample.cutscene || sample.controlMask || !sample.black)
         return status;
-    sample.movementReady = ReadGameplayTelemetry(ReadGlobal<DWORD>(jp::gameClock), 0, false).movement ==
+    sample.movementReady = ReadGameplayTelemetry(ReadGlobal<DWORD>(vc::A(jp::gameClock)), 0, false).movement ==
                            jp::MovementControl::Ready;
     previewFadeThisFrame = sample.movementReady;
     if (previewFadeThisFrame && status == 2) {
@@ -2290,14 +2335,14 @@ int __fastcall PreviewFadeStatus(void* camera, void*) {
 
 void __cdecl PreviewFadeRectangle(const void* rectangle, const std::array<BYTE, 4>* colour) {
     const auto draw = reinterpret_cast<void (__cdecl*)(const void*, const std::array<BYTE, 4>*)>(
-        renderFadeRectangle.target);
+        vc::A(renderFadeRectangle.target));
     // Mode 2 keeps all preview render work, including RNG isolation, but passes the retail colour unchanged.
-    if (jp::Read(report->previewWithoutFade) == 2 || !previewFadeThisFrame || !ReadGlobal<BYTE>(0xA0DB26) || ReadGlobal<BYTE>(0x7E1704)) {
+    if (jp::Read(report->previewWithoutFade) == 2 || !previewFadeThisFrame || !ReadGlobal<BYTE>(vc::A(0xA0DB26)) || ReadGlobal<BYTE>(vc::A(0x7E1704))) {
         draw(rectangle, colour);
         return;
     }
     // The retail rectangle combines the camera fade with the player's brightness setting.
-    const int brightness = ReadGlobal<int>(jp::menuManager + 0x18);
+    const int brightness = ReadGlobal<int>(vc::A(jp::menuManager) + 0x18);
     const int clamped = brightness < 50 ? 50 : brightness > 256 ? 256 : brightness;
     const std::array<BYTE, 4> brightnessOnly{0, 0, 0, static_cast<BYTE>(clamped < 255 ? 255 - clamped : 0)};
     draw(rectangle, &brightnessOnly);
@@ -2322,19 +2367,19 @@ void InstallPreviewFadeHooks() {
 
 const BYTE* __cdecl ObserveCutsceneGate(int pad) {
     if (jp::Read(report->controlActive))
-        InterlockedExchange(&report->cutsceneGateFrame, ReadGlobal<LONG>(jp::frameCounter));
+        InterlockedExchange(&report->cutsceneGateFrame, ReadGlobal<LONG>(vc::A(jp::frameCounter)));
     auto& opening = report->startup.opening;
     if (opening.enabled && playbackFrame && !opening.firstSkipCheck)
         opening.firstSkipCheck = jp::Read(report->played) + 1;
     using PadCall = const BYTE* (__cdecl*)(int);
-    return reinterpret_cast<PadCall>(jp::cutsceneSkipGate.target)(pad);
+    return reinterpret_cast<PadCall>(vc::A(jp::cutsceneSkipGate.target))(pad);
 }
 
 const BYTE* __cdecl ObserveCutsceneSkip() {
     if (controlStepping || playbackFrame)
         cutsceneSkipAccepted = true;
     if (jp::Read(report->controlActive)) {
-        InterlockedExchange(&report->cutsceneAcceptedFrame, ReadGlobal<LONG>(jp::frameCounter));
+        InterlockedExchange(&report->cutsceneAcceptedFrame, ReadGlobal<LONG>(vc::A(jp::frameCounter)));
         InterlockedIncrement(&report->cutsceneAcceptedCount);
     }
     auto& opening = report->startup.opening;
@@ -2345,15 +2390,21 @@ const BYTE* __cdecl ObserveCutsceneSkip() {
 
 void InstallCutsceneObserver() {
     constexpr BYTE clearStage[]{0xC7, 0x05, 0x9C, 0xD6, 0xA0, 0, 0, 0, 0, 0};
+    constexpr BYTE clearStageIntl[]{0xC7, 0x05, 0x8C, 0x06, 0xA1, 0, 0, 0, 0, 0};
     constexpr BYTE running[]{0x80, 0x3D, 0xC2, 0xDA, 0xA0, 0, 0};
+    constexpr BYTE runningIntl[]{0x80, 0x3D, 0xB2, 0x0A, 0xA1, 0, 0};
     constexpr BYTE camera[]{0x80, 0x3D, 0x25, 0x40, 0x6F, 0, 0};
+    constexpr BYTE cameraIntl[]{0x80, 0x3D, 0x25, 0x70, 0x6F, 0, 0};
     constexpr BYTE mode[]{0x0F, 0xB6, 0x05, 0x06, 0x17, 0x7E, 0, 0x6B, 0xC0, 0x73,
         0x66, 0x83, 0x3C, 0x85, 0x24, 0x18, 0x7E, 0, 0x11, 0x0F, 0x85, 0x72, 1, 0, 0,
         0x83, 0x3D, 0x9C, 0xD6, 0xA0, 0, 0};
-    if (std::memcmp(reinterpret_cast<const void*>(0x4062A7), clearStage, sizeof clearStage) != 0 ||
-        std::memcmp(reinterpret_cast<const void*>(0x4062B1), running, sizeof running) != 0 ||
-        std::memcmp(reinterpret_cast<const void*>(0x406403), camera, sizeof camera) != 0 ||
-        std::memcmp(reinterpret_cast<const void*>(0x40647C), mode, sizeof mode) != 0)
+    constexpr BYTE modeIntl[]{0x0F, 0xB6, 0x05, 0xFE, 0x46, 0x7E, 0, 0x6B, 0xC0, 0x73,
+        0x66, 0x83, 0x3C, 0x85, 0x1C, 0x48, 0x7E, 0, 0x11, 0x0F, 0x85, 0x6B, 1, 0, 0,
+        0x83, 0x3D, 0x8C, 0x06, 0xA1, 0, 0};
+    if (!MatchSig(0x4062A7, clearStage, clearStageIntl) ||
+        !MatchSig(0x4062B1, running, runningIntl) ||
+        !MatchSig(0x406403, camera, cameraIntl) ||
+        !MatchSig(0x40647C, mode, modeIntl))
         return;
     LONG mask = 0;
     if (InstallTraceCall(jp::cutsceneSkipGate, reinterpret_cast<DWORD>(ObserveCutsceneGate)))
@@ -2364,24 +2415,24 @@ void InstallCutsceneObserver() {
 }
 
 jp::CutsceneSkip ReadCutsceneSkip() {
-    if (jp::Read(report->cutsceneHookMask) != 3 || ReadGlobal<BYTE>(jp::userPause) ||
-        ReadGlobal<BYTE>(jp::codePause) || ReadGlobal<BYTE>(jp::menuActive))
+    if (jp::Read(report->cutsceneHookMask) != 3 || ReadGlobal<BYTE>(vc::A(jp::userPause)) ||
+        ReadGlobal<BYTE>(vc::A(jp::codePause)) || ReadGlobal<BYTE>((vc::A(jp::menuManager) + 0x38)))
         return jp::CutsceneSkip::Inactive;
-    const bool running = ReadGlobal<BYTE>(jp::cutsceneRunning) != 0;
-    const auto stage = ReadGlobal<DWORD>(jp::cutsceneLoadStage);
+    const bool running = ReadGlobal<BYTE>(vc::A(jp::cutsceneRunning)) != 0;
+    const auto stage = ReadGlobal<DWORD>(vc::A(jp::cutsceneLoadStage));
     if (!running && !stage)
         return jp::CutsceneSkip::Inactive;
-    const auto camera = ReadGlobal<BYTE>(0x7E1706);
-    const bool flyby = camera < 3 && ReadGlobal<WORD>(0x7E1824 + static_cast<DWORD>(camera) * 0x1CC) == 0x11;
-    const bool finale = _strnicmp(reinterpret_cast<const char*>(0x7ECE10), "finale", sizeof("finale")) == 0;
-    return jp::CutsceneSkipForNextUpdate(running, stage, ReadGlobal<BYTE>(0xA0DB47) != 0,
-                                        ReadGlobal<BYTE>(0x6F4025) != 0, flyby, finale);
+    const auto camera = ReadGlobal<BYTE>(vc::A(0x7E1706));
+    const bool flyby = camera < 3 && ReadGlobal<WORD>(vc::A(0x7E1824) + static_cast<DWORD>(camera) * 0x1CC) == 0x11;
+    const bool finale = _strnicmp(reinterpret_cast<const char*>(vc::A(0x7ECE10)), "finale", sizeof("finale")) == 0;
+    return jp::CutsceneSkipForNextUpdate(running, stage, ReadGlobal<BYTE>(vc::A(0xA0DB47)) != 0,
+                                        ReadGlobal<BYTE>(vc::A(0x6F4025)) != 0, flyby, finale);
 }
 
 void PublishCutsceneSkip() {
     const auto status = static_cast<LONG>(ReadCutsceneSkip());
     if (status != jp::Read(report->cutsceneSkip)) {
-        InterlockedExchange(&report->cutsceneSampleFrame, ReadGlobal<LONG>(jp::frameCounter));
+        InterlockedExchange(&report->cutsceneSampleFrame, ReadGlobal<LONG>(vc::A(jp::frameCounter)));
         InterlockedExchange(&report->cutsceneSkip, status);
     }
 }
@@ -2395,19 +2446,19 @@ void RecordStreamIo(DWORD site, LONG channel, LONG result, bool read, DWORD sect
         return;
     }
     auto& event = trace.events[trace.count++];
-    event = {streamIoFrame, site, sector, sectors, channel, result, ReadGlobal<LONG>(streamingRequests), -1,
-             {-1, -1, -1, -1}, ReadGlobal<BYTE>(streamingPriority), read};
+    event = {streamIoFrame, site, sector, sectors, channel, result, ReadGlobal<LONG>(vc::A(streamingRequests)), -1,
+             {-1, -1, -1, -1}, ReadGlobal<BYTE>(vc::A(streamingPriority)), read};
     if (channel == 0 || channel == 1) {
         const auto offset = static_cast<DWORD>(channel) * streamingChannelStride;
-        event.channelState = ReadGlobal<LONG>(streamingChannelState + offset);
+        event.channelState = ReadGlobal<LONG>(vc::A(streamingChannelState) + offset);
         for (unsigned i = 0; i < std::size(event.models); ++i)
-            event.models[i] = ReadGlobal<LONG>(streamingChannelModels + offset + i * 4);
+            event.models[i] = ReadGlobal<LONG>(vc::A(streamingChannelModels) + offset + i * 4);
     }
 }
 
 LONG __cdecl StreamIoStatus(LONG channel) {
     using StatusCall = LONG (__cdecl*)(LONG);
-    const auto result = reinterpret_cast<StatusCall>(jp::cdStatusTarget)(channel);
+    const auto result = reinterpret_cast<StatusCall>(vc::A(jp::cdStatusTarget))(channel);
     if (streamIoFrame)
         RecordStreamIo(reinterpret_cast<DWORD>(_ReturnAddress()) - 5, channel, result, false, 0, 0);
     return result;
@@ -2415,7 +2466,7 @@ LONG __cdecl StreamIoStatus(LONG channel) {
 
 LONG __cdecl StreamIoRead(LONG channel, void* buffer, DWORD sector, DWORD sectors) {
     using ReadCall = LONG (__cdecl*)(LONG, void*, DWORD, DWORD);
-    const auto result = reinterpret_cast<ReadCall>(jp::cdReadTarget)(channel, buffer, sector, sectors);
+    const auto result = reinterpret_cast<ReadCall>(vc::A(jp::cdReadTarget))(channel, buffer, sector, sectors);
     if (streamIoFrame)
         RecordStreamIo(reinterpret_cast<DWORD>(_ReturnAddress()) - 5, channel, result, true, sector, sectors);
     return result;
@@ -2425,8 +2476,8 @@ jp::StreamIoSelection* SampleStreamSelection(DWORD seekSector, LONG priorityOnly
     auto& trace = report->streamIo;
     if (trace.firstNormalReadFrame)
         return nullptr;
-    auto entry = ReadGlobal<DWORD>(streamingRequestHead);
-    if (entry == streamingRequestEnd) {
+    auto entry = ReadGlobal<DWORD>(vc::A(streamingRequestHead));
+    if (entry == vc::A(streamingRequestEnd)) {
         ++trace.emptySelections;
         return nullptr;
     }
@@ -2437,15 +2488,15 @@ jp::StreamIoSelection* SampleStreamSelection(DWORD seekSector, LONG priorityOnly
     auto& selection = trace.selections[trace.selectionCount++];
     selection.frame = streamIoFrame;
     selection.candidateCount = 0;
-    selection.lastSector = ReadGlobal<DWORD>(cdLastSector);
+    selection.lastSector = ReadGlobal<DWORD>(vc::A(cdLastSector));
     selection.seekSector = seekSector;
     selection.priorityOnly = priorityOnly;
-    selection.requests = ReadGlobal<LONG>(streamingRequests);
-    selection.priorityRequests = ReadGlobal<LONG>(streamingPriorityRequests);
-    selection.loadingPriority = ReadGlobal<BYTE>(streamingPriority);
+    selection.requests = ReadGlobal<LONG>(vc::A(streamingRequests));
+    selection.priorityRequests = ReadGlobal<LONG>(vc::A(streamingPriorityRequests));
+    selection.loadingPriority = ReadGlobal<BYTE>(vc::A(streamingPriority));
     selection.invalidQueue = false;
-    while (entry != streamingRequestEnd && selection.candidateCount < std::size(selection.candidates)) {
-        const auto offset = entry - streamingInfoBase;
+    while (entry != vc::A(streamingRequestEnd) && selection.candidateCount < std::size(selection.candidates)) {
+        const auto offset = entry - vc::A(streamingInfoBase);
         if (offset >= streamingInfoStride * streamingInfoCount || offset % streamingInfoStride != 0) {
             selection.invalidQueue = true;
             break;
@@ -2455,14 +2506,14 @@ jp::StreamIoSelection* SampleStreamSelection(DWORD seekSector, LONG priorityOnly
             ReadGlobal<BYTE>(entry + 8), ReadGlobal<BYTE>(entry + 9)};
         entry = ReadGlobal<DWORD>(entry);
     }
-    selection.queueTruncated = !selection.invalidQueue && entry != streamingRequestEnd;
+    selection.queueTruncated = !selection.invalidQueue && entry != vc::A(streamingRequestEnd);
     return &selection;
 }
 
 LONG __cdecl StreamIoSelect(DWORD seekSector, LONG priorityOnly) {
     auto* selection = streamIoFrame ? SampleStreamSelection(seekSector, priorityOnly) : nullptr;
     using SelectCall = LONG (__cdecl*)(DWORD, LONG);
-    const auto result = reinterpret_cast<SelectCall>(jp::streamingSelect.target)(seekSector, priorityOnly);
+    const auto result = reinterpret_cast<SelectCall>(vc::A(jp::streamingSelect.target))(seekSector, priorityOnly);
     if (selection)
         selection->selected = result;
     return result;
@@ -2486,8 +2537,9 @@ unsigned InstallStreamIoHooks() {
         }
         // The selector prologue encodes the head of the pending request list.
         constexpr BYTE selector[]{0x53, 0x56, 0x8B, 0x35, 0x24, 0x57, 0x97, 0};
+        constexpr BYTE selectorIntl[]{0x53, 0x56, 0x8B, 0x35, 0x1C, 0x87, 0x97, 0};
         if (CdLastSectorLayoutMatches() &&
-            std::memcmp(reinterpret_cast<const void*>(jp::streamingSelect.target), selector, sizeof(selector)) == 0 &&
+            MatchSig(jp::streamingSelect.target, selector, selectorIntl) &&
             InstallTraceCall(jp::streamingSelect, reinterpret_cast<DWORD>(StreamIoSelect)))
             mask |= jp::streamingSelectMask;
     }
@@ -2496,9 +2548,11 @@ unsigned InstallStreamIoHooks() {
 
 bool PedStreamLayoutMatches() {
     constexpr BYTE countdown[]{0x83, 0x3D, 0x5C, 0x47, 0x6F, 0x00, 0x00, 0x0F, 0x8D};
+    constexpr BYTE countdownIntl[]{0x83, 0x3D, 0x5C, 0x77, 0x6F, 0x00, 0x00, 0x0F, 0x8D};
     constexpr BYTE requestGate[]{0x83, 0x3D, 0x5C, 0x23, 0x97, 0x00, 0x05, 0x7D};
-    return std::memcmp(reinterpret_cast<const void*>(0x40A630), countdown, sizeof countdown) == 0 &&
-           std::memcmp(reinterpret_cast<const void*>(0x40F2A5), requestGate, sizeof requestGate) == 0;
+    constexpr BYTE requestGateIntl[]{0x83, 0x3D, 0x54, 0x53, 0x97, 0x00, 0x05, 0x7D};
+    return MatchSig(0x40A630, countdown, countdownIntl) &&
+           MatchSig(0x40F2A5, requestGate, requestGateIntl);
 }
 
 bool InstallPedGateHook() {
@@ -2532,8 +2586,8 @@ void BeginPedStreamFrame(unsigned cursor) {
         if (trace.hookMask && (cursor + 1 == trace.target || cursor + 1 == trace.secondTarget)) {
             streamingFrame = &trace.frames[cursor];
             *streamingFrame = {};
-            streamingFrame->before.countdown = ReadGlobal<LONG>(pedStreamingCountdown);
-            streamingFrame->before.channelError = ReadGlobal<LONG>(streamingChannelError);
+            streamingFrame->before.countdown = ReadGlobal<LONG>(vc::A(pedStreamingCountdown));
+            streamingFrame->before.channelError = ReadGlobal<LONG>(vc::A(streamingChannelError));
         }
         return;
     }
@@ -2555,7 +2609,7 @@ void BeginPedStreamFrame(unsigned cursor) {
 
 void Invoke(jp::CallSite site, LONG marker) {
     order = (order << 4) | marker;
-    reinterpret_cast<VoidCall>(site.target)();
+    reinterpret_cast<VoidCall>(vc::A(site.target))();
 }
 
 void CallTimer(DWORD site) {
@@ -2565,31 +2619,31 @@ void CallTimer(DWORD site) {
     if (trace && !trace->capture)
         trace = nullptr;
     if (!trace && !traceStartup) {
-        reinterpret_cast<VoidCall>(jp::timer.target)();
+        reinterpret_cast<VoidCall>(vc::A(jp::timer.target))();
         return;
     }
     const auto index = trace ? trace->updates : 0;
     jp::StartupTimerEvent event{};
     if (traceStartup)
-        event = {report->played, site, ReadGlobal<DWORD>(jp::frameCounter), 0,
-                 ReadGlobal<DWORD>(jp::gameClock), 0, sampleVirtualClock};
+        event = {report->played, site, ReadGlobal<DWORD>(vc::A(jp::frameCounter)), 0,
+                 ReadGlobal<DWORD>(vc::A(jp::gameClock)), 0, sampleVirtualClock};
     const auto previousSite = replayClockSite;
     if (replayClock)
         replayClockSite = site;
-    reinterpret_cast<VoidCall>(jp::timer.target)();
+    reinterpret_cast<VoidCall>(vc::A(jp::timer.target))();
     if (replayClock)
         replayClockSite = previousSite;
     if (trace && index < jp::retailTimerCapacity && trace->updates == index + 1) {
         auto& sample = trace->samples[index];
         sample.site = site;
-        sample.frameAfter = ReadGlobal<DWORD>(jp::frameCounter);
-        sample.msAfter = ReadGlobal<DWORD>(jp::gameClock);
-        sample.timeStepBits = ReadGlobal<DWORD>(jp::timeStep);
+        sample.frameAfter = ReadGlobal<DWORD>(vc::A(jp::frameCounter));
+        sample.msAfter = ReadGlobal<DWORD>(vc::A(jp::gameClock));
+        sample.timeStepBits = ReadGlobal<DWORD>(vc::A(jp::timeStep));
     }
     if (!traceStartup)
         return;
-    event.timerAfter = ReadGlobal<DWORD>(jp::frameCounter);
-    event.msAfter = ReadGlobal<DWORD>(jp::gameClock);
+    event.timerAfter = ReadGlobal<DWORD>(vc::A(jp::frameCounter));
+    event.msAfter = ReadGlobal<DWORD>(vc::A(jp::gameClock));
     const auto count = jp::Read(startup.timerEventCount);
     if (count >= jp::startupTimerCapacity) {
         InterlockedIncrement(&startup.timerEventsDropped);
@@ -2601,12 +2655,17 @@ void CallTimer(DWORD site) {
 
 void __cdecl ExtraTimer() {
     if (GetCurrentThreadId() != report->gameThread) {
-        reinterpret_cast<VoidCall>(jp::timer.target)();
+        reinterpret_cast<VoidCall>(vc::A(jp::timer.target))();
         return;
     }
-    CallTimer(reinterpret_cast<DWORD>(_ReturnAddress()) - 5);
+    DWORD site = reinterpret_cast<DWORD>(_ReturnAddress()) - 5;
+    if (vc::IsIntl()) {
+        for (const auto jpSite : jp::startupTimerSites)
+            if (vc::A(jpSite) == site) { site = jpSite; break; }
+    }
+    CallTimer(site);
     if (fixedFrontendClock) {
-        *reinterpret_cast<volatile DWORD*>(jp::pauseClock) = fixedFrontendPauseTime;
+        *reinterpret_cast<volatile DWORD*>(vc::A(jp::pauseClock)) = fixedFrontendPauseTime;
         ++report->startup.menuExtraClockSamples;
     }
 }
@@ -2666,13 +2725,13 @@ void FilterDesktopMotion(){
     if(mode==1 || GetForegroundWindow()!=report->pointerWindow){
         InterlockedExchange(&report->discardPointerDelta,1);
     }else if(!InterlockedExchange(&report->discardPointerDelta,0))return;
-    std::memset(reinterpret_cast<BYTE*>(jp::mouseNew)+8,0,2*sizeof(float));
+    std::memset(reinterpret_cast<BYTE*>(vc::A(jp::mouseNew))+8,0,2*sizeof(float));
 }
 void __cdecl Pads() {
     ReseedConstantRng();
     Invoke(jp::pads, 4);
     FilterDesktopMotion();
-    controlsAfterPads = ReadGlobal<WORD>(jp::playerControlsDisabled);
+    controlsAfterPads = ReadGlobal<WORD>((vc::A(jp::controllerNew) + 0xF0));
     if (playbackFrame && !playbackApplied) {
         TransferInput(playbackFrame->input, true);
         playbackApplied = true;
@@ -2687,7 +2746,7 @@ void __cdecl Pads() {
                 jp::SetMouseAxes(controlFrame.input.mouseNew, static_cast<float>(report->controlMouse.x),
                                  static_cast<float>(report->controlMouse.y));
                 // Seven button bytes and one alignment byte precede the retail axes.
-                std::memcpy(reinterpret_cast<BYTE*>(jp::mouseNew) + 8,
+                std::memcpy(reinterpret_cast<BYTE*>(vc::A(jp::mouseNew)) + 8,
                             controlFrame.input.mouseNew.data() + jp::mouseXOffset, 2 * sizeof(float));
             }
         }
@@ -2703,7 +2762,7 @@ void __cdecl Process() { ReseedConstantRng(); Invoke(jp::process, 3); }
 void __cdecl FrontendTimer() {
     Invoke(jp::frontendTimer, 2);
     if (fixedFrontendClock) {
-        *reinterpret_cast<volatile DWORD*>(jp::pauseClock) = fixedFrontendPauseTime;
+        *reinterpret_cast<volatile DWORD*>(vc::A(jp::pauseClock)) = fixedFrontendPauseTime;
         ++report->startup.menuClockSamples;
     }
 }
@@ -2754,10 +2813,10 @@ void __cdecl FrontendPads() {
     auto& startup = report->startup;
     if (startup.fixedMenuWindow && jp::Read(report->command) == jp::FreshArmed) {
         jp::InputStates input{};
-        const jp::StartupMenuSelection observed{startup.menuUpdates, *reinterpret_cast<const LONG*>(jp::menuPage),
-            *reinterpret_cast<const LONG*>(jp::menuEntry), *reinterpret_cast<const LONG*>(jp::menuFade),
-            *reinterpret_cast<const BYTE*>(jp::menuGameNotLoaded) != 0,
-            *reinterpret_cast<const BYTE*>(jp::menuAllowNavigation) != 0, false};
+        const jp::StartupMenuSelection observed{startup.menuUpdates, *reinterpret_cast<const LONG*>((vc::A(jp::menuManager) + 0xF8)),
+            *reinterpret_cast<const LONG*>((vc::A(jp::menuManager) + 0x30)), *reinterpret_cast<const LONG*>((vc::A(jp::menuManager) + 0x108)),
+            *reinterpret_cast<const BYTE*>((vc::A(jp::menuManager) + 0x6C)) != 0,
+            *reinterpret_cast<const BYTE*>((vc::A(jp::menuManager) + 0x36)) != 0, false};
         const bool accepted = BuildFixedMenuInput(startup, observed, input);
         TransferInput(input, true);
         if (!accepted)
@@ -2775,7 +2834,7 @@ thread_local jp::PopulationTrace* activePopulationTrace;
 
 float __cdecl TracePedestrianSpawnGround(float x, float y, float z, BYTE* found) {
     using FindGround = float (__cdecl*)(float, float, float, BYTE*);
-    const float height = reinterpret_cast<FindGround>(findPedestrianSpawnGround.target)(x, y, z, found);
+    const float height = reinterpret_cast<FindGround>(vc::A(findPedestrianSpawnGround.target))(x, y, z, found);
     if (auto* search = activePathSearch) {
         ++search->groundChecks;
         search->groundHits += *found != 0;
@@ -2791,33 +2850,32 @@ bool __fastcall TracePedestrianSpawn(const BYTE* paths, void*, float x, float y,
     auto& trace = report->playbackRng;
     jp::PedestrianPathSearch* search = nullptr;
     constexpr BYTE pathPrologue[]{0x53, 0x56, 0x57, 0x55, 0x83, 0xEC, 0x70};
-    static const bool knownPathLayout = std::memcmp(reinterpret_cast<const void*>(findPedestrianSpawn.target),
-                                                    pathPrologue, sizeof pathPrologue) == 0;
+    static const bool knownPathLayout = MatchSigSame(findPedestrianSpawn.target, pathPrologue);
     if (knownPathLayout && activePopulationTrace && trace.pathSearchCount < std::size(trace.pathSearches)) {
         search = &trace.pathSearches[trace.pathSearchCount++];
-        search->entryNode = ReadGlobal<DWORD>(pedestrianSpawnNode);
+        search->entryNode = ReadGlobal<DWORD>(vc::A(pedestrianSpawnNode));
         search->firstNode = ReadField<DWORD>(paths, 0x537F4);
         search->nodeCount = ReadField<DWORD>(paths, 0x537F8);
         search->center = {x, y};
         search->limits = {minVisible, maxVisible, minHidden, maxHidden};
-        const auto* matrix = static_cast<const BYTE*>(camera ? camera : reinterpret_cast<const void*>(0x7E1EB0));
+        const auto* matrix = static_cast<const BYTE*>(camera ? camera : reinterpret_cast<const void*>(vc::A(0x7E1EB0)));
         for (unsigned row = 0; row < 4; ++row)
             for (unsigned axis = 0; axis < 3; ++axis)
                 search->cameraMatrix[row * 3 + axis] = ReadField<DWORD>(matrix, row * 16 + axis * 4);
         unsigned plane = 0;
-        for (const DWORD address : {0x97553Cu, 0xA0D688u, 0x7E1F48u, 0x7E1F4Cu, 0x7E1F54u,
-                                    0x7E1F58u, 0x7E1F64u, 0x7E1F68u, 0x7E1F70u, 0x7E1F74u})
+        for (const DWORD address : {vc::A(0x97553Cu), vc::A(0xA0D688u), vc::A(0x7E1F48u), vc::A(0x7E1F4Cu), vc::A(0x7E1F54u),
+                                    vc::A(0x7E1F58u), vc::A(0x7E1F64u), vc::A(0x7E1F68u), vc::A(0x7E1F70u), vc::A(0x7E1F74u)})
             search->frustum[plane++] = ReadGlobal<DWORD>(address);
         search->rngIndex = trace.count;
         activePathSearch = search;
     }
     using FindSpawn = bool (__thiscall*)(const BYTE*, float, float, float, float, float, float,
                                          std::array<float, 3>*, int*, int*, float*, const void*);
-    const bool found = reinterpret_cast<FindSpawn>(findPedestrianSpawn.target)(
+    const bool found = reinterpret_cast<FindSpawn>(vc::A(findPedestrianSpawn.target))(
         paths, x, y, minVisible, maxVisible, minHidden, maxHidden, position, nodeA, nodeB, fraction, camera);
     if (search) {
         activePathSearch = nullptr;
-        search->exitNode = ReadGlobal<DWORD>(pedestrianSpawnNode);
+        search->exitNode = ReadGlobal<DWORD>(vc::A(pedestrianSpawnNode));
         search->rngCalls = trace.count - search->rngIndex;
         search->found = found;
         if (found) {
@@ -2832,8 +2890,8 @@ bool __fastcall TracePedestrianSpawn(const BYTE* paths, void*, float x, float y,
 jp::PopulationSample ReadPopulationSample() {
     // JP AddToPopulation reads m_pWanted at 0x53B3D5 and its wanted level at 0x53B3DB.
     const auto wanted = ReadWanted(GetPlayerWanted());
-    return {wanted.level, wanted.chaos, ReadGlobal<LONG>(streamingArea), ReadGlobal<LONG>(0xA0D6AC),
-            ReadGlobal<BYTE>(0xA0DAF9), ReadGlobal<BYTE>(0xA0DB74)};
+    return {wanted.level, wanted.chaos, ReadGlobal<LONG>(vc::A(streamingArea)), ReadGlobal<LONG>(vc::A(0xA0D6AC)),
+            ReadGlobal<BYTE>(vc::A(0xA0DAF9)), ReadGlobal<BYTE>(vc::A(0xA0DB74))};
 }
 
 void __cdecl AddToPopulation(float minDistance, float maxDistance, float minOffscreen, float maxOffscreen) {
@@ -2844,7 +2902,7 @@ void __cdecl AddToPopulation(float minDistance, float maxDistance, float minOffs
         }
     }
     using AddCall = void (__cdecl*)(float, float, float, float);
-    reinterpret_cast<AddCall>(addToPopulation)(minDistance, maxDistance, minOffscreen, maxOffscreen);
+    reinterpret_cast<AddCall>(vc::A(addToPopulation))(minDistance, maxDistance, minOffscreen, maxOffscreen);
 }
 
 void __cdecl Population(int allowGenerate) {
@@ -2860,7 +2918,7 @@ void __cdecl Population(int allowGenerate) {
         activePopulationTrace = &trace;
     }
     using PopulationCall = void (__cdecl*)(int);
-    reinterpret_cast<PopulationCall>(jp::populationUnderBudget.target)(allowGenerate);
+    reinterpret_cast<PopulationCall>(vc::A(jp::populationUnderBudget.target))(allowGenerate);
     if (capture) {
         activePopulationTrace->exit = ReadPopulationSample();
         activePopulationTrace = nullptr;
@@ -2877,10 +2935,10 @@ constexpr jp::CallSite populationBudgetEnd{0x4A3E97, 0x4D0730};
 template<bool streaming, bool begin>
 DWORD __cdecl ReadPopulationBudgetCycles() {
     using Counter = DWORD (__cdecl*)();
-    const auto cycles = reinterpret_cast<Counter>(streamingBudgetBegin.target)();
+    const auto cycles = reinterpret_cast<Counter>(vc::A(streamingBudgetBegin.target))();
     if (!controlledPopulationBudget)
         return cycles;
-    const auto cyclesPerMs = reinterpret_cast<Counter>(0x4D0770)();
+    const auto cyclesPerMs = reinterpret_cast<Counter>(vc::A(0x4D0770))();
     if (!cyclesPerMs)
         return cycles;
     auto& start = streaming ? streamingBudgetStart : populationBudgetStart;
@@ -2901,10 +2959,10 @@ DWORD __cdecl ReadPopulationBudgetCycles() {
 
 bool WeaponInputHeld() {
     constexpr BYTE signature[]{0x66, 0x83, 0xB9, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x74, 0x06, 0x31, 0xC0, 0xC3};
-    if (std::memcmp(reinterpret_cast<const BYTE*>(jp::padGetWeapon), signature, sizeof signature) != 0)
+    if (!MatchSigSame(jp::padGetWeapon, signature))
         return false;
     using GetWeaponInput = int (__thiscall*)(const void*);
-    return reinterpret_cast<GetWeaponInput>(jp::padGetWeapon)(reinterpret_cast<const void*>(jp::controllerNew)) != 0;
+    return reinterpret_cast<GetWeaponInput>(vc::A(jp::padGetWeapon))(reinterpret_cast<const void*>(vc::A(jp::controllerNew))) != 0;
 }
 
 const jp::RetailMovieStep* ExpectedRetailStep() {
@@ -2958,7 +3016,7 @@ std::uint64_t ArchiveRetailClip(const char* source) {
 
 void __cdecl RetailReplay() {
     using ReplayCall = void (__cdecl*)();
-    const auto update = reinterpret_cast<ReplayCall>(jp::retailReplayUpdate.target);
+    const auto update = reinterpret_cast<ReplayCall>(vc::A(jp::retailReplayUpdate.target));
     if (!jp::Read(report->controlActive)) {
         update();
         return;
@@ -2966,17 +3024,17 @@ void __cdecl RetailReplay() {
     BYTE keys = 0;
     for (unsigned i = 0; i < 3; ++i) {
         const auto offset = static_cast<DWORD>(i * sizeof(WORD));
-        if (ReadGlobal<WORD>(jp::keyboardNew + offset) && !ReadGlobal<WORD>(jp::keyboardOld + offset))
+        if (ReadGlobal<WORD>(vc::A(jp::keyboardNew) + offset) && !ReadGlobal<WORD>(vc::A(jp::keyboardOld) + offset))
             keys |= static_cast<BYTE>(1u << i);
     }
-    const auto before = ReadGlobal<BYTE>(jp::retailReplayMode);
-    const auto timerBefore = ReadGlobal<DWORD>(jp::frameCounter);
-    const auto msBefore = ReadGlobal<DWORD>(jp::gameClock);
+    const auto before = ReadGlobal<BYTE>(vc::A(jp::retailReplayMode));
+    const auto timerBefore = ReadGlobal<DWORD>(vc::A(jp::frameCounter));
+    const auto msBefore = ReadGlobal<DWORD>(vc::A(jp::gameClock));
     jp::InputStates observed;
     if (movieRetailUpdate)
         TransferInput(observed);
     update();
-    const auto after = ReadGlobal<BYTE>(jp::retailReplayMode);
+    const auto after = ReadGlobal<BYTE>(vc::A(jp::retailReplayMode));
     if (movieRetailUpdate) {
         retailStep.modeBefore = before == jp::retailPlaybackMode ? jp::retailPlaybackMode : 0;
         retailStep.modeAfter = after == jp::retailPlaybackMode ? jp::retailPlaybackMode : 0;
@@ -3008,8 +3066,8 @@ void __cdecl RetailReplay() {
     if (controlStepping && !movieRetailUpdate && ((keys & saveReplayKey) ||
                            before == jp::retailPlaybackMode || after == jp::retailPlaybackMode))
         controlFrame.retailReplay = true;
-    const jp::RetailReplayEvent event{timerBefore, ReadGlobal<DWORD>(jp::frameCounter),
-        msBefore, ReadGlobal<DWORD>(jp::gameClock), before, after, keys, controlStepping};
+    const jp::RetailReplayEvent event{timerBefore, ReadGlobal<DWORD>(vc::A(jp::frameCounter)),
+        msBefore, ReadGlobal<DWORD>(vc::A(jp::gameClock)), before, after, keys, controlStepping};
     if (playbackFrame && report->retailTest.active) {
         const auto cursor = static_cast<std::size_t>(playbackFrame - report->inputs);
         if (cursor < std::size(report->retailTest.frames))
@@ -3028,7 +3086,7 @@ void __cdecl RetailReplay() {
 
 void* __cdecl RetailTestWrite(const char* path) {
     using WriteCall = void* (__cdecl*)(const char*);
-    const auto write = reinterpret_cast<WriteCall>(jp::retailReplayWrite.target);
+    const auto write = reinterpret_cast<WriteCall>(vc::A(jp::retailReplayWrite.target));
     auto& test = report->retailTest;
     if (movieRetailUpdate) {
         retailStep.files |= jp::RetailMovieStep::write;
@@ -3048,7 +3106,7 @@ void* __cdecl RetailTestWrite(const char* path) {
 
 void* __cdecl RetailTestRead(const char* path, const char* mode) {
     using ReadCall = void* (__cdecl*)(const char*, const char*);
-    const auto read = reinterpret_cast<ReadCall>(jp::retailReplayRead.target);
+    const auto read = reinterpret_cast<ReadCall>(vc::A(jp::retailReplayRead.target));
     auto& test = report->retailTest;
     if (movieRetailUpdate) {
         retailStep.files |= jp::RetailMovieStep::read;
@@ -3088,7 +3146,7 @@ bool InstallRetailTestFileHooks() {
 void __cdecl World() {
     // The opening's separate script lock survives the cutscene skip, then
     // releases on a later update. Keep the actual world input for replay.
-    const bool controlsReturned = controlsAfterPads == 0x80 && !ReadGlobal<WORD>(jp::playerControlsDisabled);
+    const bool controlsReturned = controlsAfterPads == 0x80 && !ReadGlobal<WORD>((vc::A(jp::controllerNew) + 0xF0));
     if (playbackFrame && playbackApplied) {
         ++playbackWorldCalls;
         jp::InputStates observed;
@@ -3133,7 +3191,7 @@ void __cdecl World() {
         if (countdown) {
             const auto index = static_cast<unsigned>(playbackFrame - report->inputs);
             if (index < stream.limit)
-                stream.countdowns[index] = ReadGlobal<LONG>(pedStreamingCountdown);
+                stream.countdowns[index] = ReadGlobal<LONG>(vc::A(pedStreamingCountdown));
         }
         // The target update has completed its streaming work before this hook.
         if ((countdown || stream.mode == jp::PedStreamMode::Once) && !stream.sampledTarget &&
@@ -3169,17 +3227,17 @@ void __cdecl World() {
         streamingFrame->after = ReadPedStreamState(streamingFrame->sampleModels);
         streamingFrame->sampledBeforeWorld = true;
     } else if (streamingFrame && report->pedStream.mode == jp::PedStreamMode::Gate && !streamingFrame->sampledBeforeWorld) {
-        streamingFrame->after.countdown = ReadGlobal<LONG>(pedStreamingCountdown);
+        streamingFrame->after.countdown = ReadGlobal<LONG>(vc::A(pedStreamingCountdown));
         streamingFrame->sampledBeforeWorld = true;
     }
     if (streamIoFrame)
-        report->streamIo.priority[streamIoFrame - 1].beforeWorld = ReadGlobal<BYTE>(streamingPriority);
+        report->streamIo.priority[streamIoFrame - 1].beforeWorld = ReadGlobal<BYTE>(vc::A(streamingPriority));
     if (observedRetailTimer && observedRetailTimer->capture) {
         observedRetailTimer->reachedWorld = true;
         observedRetailTimer->updatesBeforeWorld = observedRetailTimer->updates;
-        observedRetailTimer->worldStepBits = ReadGlobal<DWORD>(jp::timeStep);
+        observedRetailTimer->worldStepBits = ReadGlobal<DWORD>(vc::A(jp::timeStep));
     }
-    if (activeWantedStep && ReadGlobal<BYTE>(jp::retailReplayMode) != jp::retailPlaybackMode) {
+    if (activeWantedStep && ReadGlobal<BYTE>(vc::A(jp::retailReplayMode)) != jp::retailPlaybackMode) {
         activeWantedStep->beforeWorld = ReadWanted(GetPlayerWanted());
         activeWantedStep->reachedWorld = true;
     }
@@ -3221,8 +3279,8 @@ void __cdecl Frontend() {
         }
     }
     if (jp::Read(report->command) == jp::FreshArmed && !jp::Read(startup.sawFrontend)) {
-        startup.menuFrame = *reinterpret_cast<const DWORD*>(jp::frameCounter);
-        startup.menuMs = *reinterpret_cast<const DWORD*>(jp::gameClock);
+        startup.menuFrame = *reinterpret_cast<const DWORD*>(vc::A(jp::frameCounter));
+        startup.menuMs = *reinterpret_cast<const DWORD*>(vc::A(jp::gameClock));
         jp::WorldDiagnostic rng{};
         ReadRng(rng);
         startup.menuSeed = rng.rngSeed;
@@ -3251,7 +3309,7 @@ void __cdecl Frontend() {
         InterlockedExchange(&report->playbackError, 1);
     }
     fixedFrontendClock = fixedMenu && jp::Read(report->command) == jp::FreshArmed;
-    const auto pauseClock = reinterpret_cast<volatile DWORD*>(jp::pauseClock);
+    const auto pauseClock = reinterpret_cast<volatile DWORD*>(vc::A(jp::pauseClock));
     if (fixedFrontendClock) {
         if (startup.menuUpdates == 1) {
             startup.menuClockOrigin = *pauseClock;
@@ -3260,7 +3318,7 @@ void __cdecl Frontend() {
         fixedFrontendPauseTime = jp::FrontendPauseTime(startup.menuClockOrigin, startup.menuUpdates);
     }
     order = 7;
-    reinterpret_cast<VoidCall>(jp::frontend.target)();
+    reinterpret_cast<VoidCall>(vc::A(jp::frontend.target))();
     if (fixedFrontendClock) {
         fixedFrontendClock = false;
         startup.menuClockLast = *pauseClock;
@@ -3273,18 +3331,18 @@ void __cdecl Frontend() {
 }
 
 void __cdecl ObserveNewGameLoad() {
-    reinterpret_cast<VoidCall>(jp::newGameLoad.target)();
+    reinterpret_cast<VoidCall>(vc::A(jp::newGameLoad.target))();
     auto& startup = report->startup;
     auto& opening = startup.opening;
     if (opening.enabled && jp::Read(report->command) == jp::FreshArmed && startup.menuSelections == 2) {
         opening.loaded = true;
-        opening.loadFrame = ReadGlobal<DWORD>(jp::frameCounter);
-        opening.loadMs = ReadGlobal<DWORD>(jp::gameClock);
+        opening.loadFrame = ReadGlobal<DWORD>(vc::A(jp::frameCounter));
+        opening.loadMs = ReadGlobal<DWORD>(vc::A(jp::gameClock));
     }
 }
 
 void __cdecl ObserveGameplayPresent(void* camera) {
-    reinterpret_cast<void (__cdecl*)(void*)>(jp::gameplayPresent.target)(camera);
+    reinterpret_cast<void (__cdecl*)(void*)>(vc::A(jp::gameplayPresent.target))(camera);
     auto& opening = report->startup.opening;
     if (opening.enabled && playbackFrame && !opening.firstPresent)
         opening.firstPresent = jp::Read(report->played) + 1;
@@ -3295,32 +3353,32 @@ LONG CheckFreshStart(LONG command, bool paused, bool drawsFrame) {
         return command;
     auto& startup = report->startup;
     auto& opening = startup.opening;
-    const bool inactive = paused || ReadGlobal<BYTE>(jp::menuActive);
+    const bool inactive = paused || ReadGlobal<BYTE>((vc::A(jp::menuManager) + 0x38));
     if (opening.enabled) {
         if (!opening.loaded)
             return command;
-        if (inactive || !drawsFrame || ReadGlobal<DWORD>(jp::platformGameState) != jp::platformPlayingGame) {
+        if (inactive || !drawsFrame || ReadGlobal<DWORD>(vc::A(jp::platformGameState)) != vc::PlatformPlayingGame()) {
             ++opening.earlierIdles;
             return command;
         }
-        opening.startFrame = ReadGlobal<DWORD>(jp::frameCounter);
-        opening.startMs = ReadGlobal<DWORD>(jp::gameClock);
+        opening.startFrame = ReadGlobal<DWORD>(vc::A(jp::frameCounter));
+        opening.startMs = ReadGlobal<DWORD>(vc::A(jp::gameClock));
         if (opening.replayClock && (opening.startFrame != opening.clockStartFrame || opening.startMs != opening.clockStartMs)) {
             AbortFixedMenu(jp::openingClockBoundaryError);
             return jp::Run;
         }
-        opening.startStage = ReadGlobal<DWORD>(jp::cutsceneLoadStage);
-        opening.startsInCutscene = ReadGlobal<BYTE>(jp::cutsceneWorld) || ReadGlobal<BYTE>(jp::cutsceneRunning);
+        opening.startStage = ReadGlobal<DWORD>(vc::A(jp::cutsceneLoadStage));
+        opening.startsInCutscene = ReadGlobal<BYTE>(vc::A(jp::cutsceneWorld)) || ReadGlobal<BYTE>(vc::A(jp::cutsceneRunning));
         opening.startsWithPlayer = GetPlayer() != nullptr;
-        opening.startControlMask = ReadGlobal<WORD>(jp::playerControlsDisabled);
+        opening.startControlMask = ReadGlobal<WORD>((vc::A(jp::controllerNew) + 0xF0));
     } else {
         if (inactive)
             return command;
-        if (ReadGlobal<BYTE>(jp::cutsceneWorld)) {
+        if (ReadGlobal<BYTE>(vc::A(jp::cutsceneWorld))) {
             ++startup.cutsceneIdles;
             return command;
         }
-        if (ReadGlobal<WORD>(jp::playerControlsDisabled)) {
+        if (ReadGlobal<WORD>((vc::A(jp::controllerNew) + 0xF0))) {
             ++startup.disabledIdles;
             return command;
         }
@@ -3426,8 +3484,8 @@ LRESULT CALLBACK VerificationProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
 
 
 bool InSaveMenu() {
-    return ReadGlobal<BYTE>(jp::menuActive)==1 && ReadGlobal<BYTE>(jp::menuManager+0x7c)==1 &&
-           ReadGlobal<BYTE>(jp::userPause)==1 && !ReadGlobal<BYTE>(jp::codePause);
+    return ReadGlobal<BYTE>((vc::A(jp::menuManager) + 0x38))==1 && ReadGlobal<BYTE>(vc::A(jp::menuManager)+0x7c)==1 &&
+           ReadGlobal<BYTE>(vc::A(jp::userPause))==1 && !ReadGlobal<BYTE>(vc::A(jp::codePause));
 }
 
 void __cdecl Idle(void* arg) {
@@ -3492,13 +3550,13 @@ void __cdecl Idle(void* arg) {
         CancelPlaybackRngTrace();
     const auto afterPlayback = control || report->startup.opening.parkAfterPlayback ? jp::Freeze : jp::Run;
     const bool inSaveMenu = InSaveMenu() && (control || command == jp::Playback);
-    const bool paused = !inSaveMenu && (*reinterpret_cast<volatile BYTE*>(jp::userPause) ||
-                        *reinterpret_cast<volatile BYTE*>(jp::codePause));
+    const bool paused = !inSaveMenu && (*reinterpret_cast<volatile BYTE*>(vc::A(jp::userPause)) ||
+                        *reinterpret_cast<volatile BYTE*>(vc::A(jp::codePause)));
     command = CheckFreshStart(command, paused, arg != nullptr);
     if (!control || command == jp::Run)
         ResetKeyboardQueue();
     const bool controlUnavailable = control && !inSaveMenu &&
-        (paused || *reinterpret_cast<const BYTE*>(jp::menuActive));
+        (paused || *reinterpret_cast<const BYTE*>((vc::A(jp::menuManager) + 0x38)));
     if (controlUnavailable && jp::IsClockStep(command) &&
         InterlockedCompareExchange(&report->command, jp::Freeze, command) == command) {
         InterlockedIncrement(&report->controlInterrupted);
@@ -3520,10 +3578,10 @@ void __cdecl Idle(void* arg) {
         const auto cursor = jp::Read(report->played);
         const auto count = jp::Read(report->playbackCount);
         const bool openingPlayback = !control && report->startup.opening.enabled && jp::Read(report->startup.started);
-        const bool unsupportedCutscene = ReadGlobal<BYTE>(jp::cutsceneWorld) &&
+        const bool unsupportedCutscene = ReadGlobal<BYTE>(vc::A(jp::cutsceneWorld)) &&
             (report->retailTest.active || jp::Read(report->cutsceneHookMask) != 3 ||
-             (!openingPlayback && !ReadGlobal<BYTE>(jp::cutsceneRunning) &&
-              !jp::IsCutsceneLoading(ReadGlobal<DWORD>(jp::cutsceneLoadStage))));
+             (!openingPlayback && !ReadGlobal<BYTE>(vc::A(jp::cutsceneRunning)) &&
+              !jp::IsCutsceneLoading(ReadGlobal<DWORD>(vc::A(jp::cutsceneLoadStage)))));
         if (cursor == 0 && report->previewWithoutBlur && !InstallPreviewBlurHook()) {
             InterlockedExchange(&report->command, afterPlayback);
             InterlockedExchange(&report->playbackError, jp::previewBlurHookError);
@@ -3533,7 +3591,7 @@ void __cdecl Idle(void* arg) {
             InterlockedExchange(&report->command, afterPlayback);
             InterlockedExchange(&report->playbackError, 10);
             command = afterPlayback;
-        } else if (paused || (!inSaveMenu && *reinterpret_cast<const BYTE*>(jp::menuActive)) || unsupportedCutscene ||
+        } else if (paused || (!inSaveMenu && *reinterpret_cast<const BYTE*>((vc::A(jp::menuManager) + 0x38))) || unsupportedCutscene ||
             cursor < 0 || cursor >= count || count > static_cast<LONG>(jp::captureLimit) ||
             (cursor == 0 && !ReadPlaybackPlayer(report->playerBefore))) {
             InterlockedExchange(&report->command, afterPlayback);
@@ -3558,17 +3616,17 @@ void __cdecl Idle(void* arg) {
                 if (!cursor) {
                     io.hookMask = InstallStreamIoHooks();
                     if (io.hookMask & jp::streamingSelectMask)
-                        io.initialLastSector = ReadGlobal<DWORD>(cdLastSector);
+                        io.initialLastSector = ReadGlobal<DWORD>(vc::A(cdLastSector));
                 }
                 streamIoFrame = static_cast<unsigned>(cursor) + 1;
-                io.priority[cursor] = {ReadGlobal<BYTE>(streamingPriority), 0, 0};
+                io.priority[cursor] = {ReadGlobal<BYTE>(vc::A(streamingPriority)), 0, 0};
             }
             auto& stream = report->pedStream;
             if (static_cast<unsigned>(cursor) < stream.limit) {
                 if (stream.mode != jp::PedStreamMode::Countdown) {
                     BeginPedStreamFrame(static_cast<unsigned>(cursor));
                 } else if (!cursor && PedStreamLayoutMatches()) {
-                    stream.initial.countdown = ReadGlobal<LONG>(pedStreamingCountdown);
+                    stream.initial.countdown = ReadGlobal<LONG>(vc::A(pedStreamingCountdown));
                     stream.sampledInitial = true;
                 }
             }
@@ -3620,13 +3678,13 @@ void __cdecl Idle(void* arg) {
     jp::MissionAudioStep missionAudio{};
     jp::EngineAudioStep engineAudio{};
     trackMissionAudioClock = control && report->missionAudioClock.count &&
-        ReadGlobal<BYTE>(jp::retailReplayMode) != jp::retailPlaybackMode;
+        ReadGlobal<BYTE>(vc::A(jp::retailReplayMode)) != jp::retailPlaybackMode;
     authoringDialogue = trackMissionAudioClock && report->missionAudioClock.pauseStreams &&
         controlStepping && !controlReplaying;
     if (trackMissionAudioClock)
         missionAudioFrame = static_cast<DWORD>(jp::Read(report->controlCursor));
     if ((controlStepping || (control && playbackFrame && !report->retailTest.active)) &&
-        ReadGlobal<BYTE>(jp::retailReplayMode) != jp::retailPlaybackMode) {
+        ReadGlobal<BYTE>(vc::A(jp::retailReplayMode)) != jp::retailPlaybackMode) {
         wanted.captured = true;
         wanted.updateHooks = wantedHookMask;
         wanted.crimeHooks = crimeHookMask;
@@ -3653,7 +3711,7 @@ void __cdecl Idle(void* arg) {
         playbackKeysApplied = ApplyKeyboardEvents(playbackFrame->keyboardEvents);
     }
     const bool observeTimer = controlStepping || (playbackFrame && !report->retailTest.active);
-    jp::RetailTimerStep timer{observeTimer ? ReadGlobal<DWORD>(jp::frameCounter) : 0};
+    jp::RetailTimerStep timer{observeTimer ? ReadGlobal<DWORD>(vc::A(jp::frameCounter)) : 0};
     timer.capture = (control || (playbackFrame && report->startup.opening.enabled)) && observeTimer;
     if (timer.capture)
         InstallStartupTimerHooks();
@@ -3678,13 +3736,13 @@ void __cdecl Idle(void* arg) {
         report->playbackRng.dustHook = InstallPedFootDustTrace();
     previewFadeThisFrame = false;
     previewFadeUpdate = control && (controlStepping || (playbackFrame && !report->retailTest.active)) &&
-        jp::Read(report->previewWithoutFade) && ReadGlobal<BYTE>(jp::retailReplayMode) != jp::retailPlaybackMode;
+        jp::Read(report->previewWithoutFade) && ReadGlobal<BYTE>(vc::A(jp::retailReplayMode)) != jp::retailPlaybackMode;
     if (previewFadeUpdate) {
         report->previewFadeSample = {};
         InstallPreviewFadeHooks();
     }
     fromSaveMenu = inSaveMenu;
-    const bool enteringSave = ReadGlobal<BYTE>(jp::menuManager+0x3b)==1;
+    const bool enteringSave = ReadGlobal<BYTE>(vc::A(jp::menuManager)+0x3b)==1;
     const auto worldBeforeIdle = jp::Read(report->worldCalls);
     if (report->missionAudioClock.pauseStreams) {
         UpdateDialogueStreamPause(false);
@@ -3694,7 +3752,7 @@ void __cdecl Idle(void* arg) {
     controlledPopulationBudget = report->populationBudgetHooks && (controlStepping || playbackFrame);
     replayPopulationBudget = controlReplaying ? report->controlReplayBudget :
         playbackFrame ? playbackFrame->budget : jp::PopulationBudget{};
-    reinterpret_cast<IdleCall>(jp::idle.target)(arg);
+    reinterpret_cast<IdleCall>(vc::A(jp::idle.target))(arg);
     // Save-zone frontend updates poll Pads and run Timer without CWorld::Process.
     // Do not manufacture world calls, mutate pause state or synthesize a cancel.
     const bool menuUpdate = (controlStepping || playbackFrame) && arg && !retailStep.Active() &&
@@ -3715,8 +3773,8 @@ void __cdecl Idle(void* arg) {
             ++menuTicks;
             InterlockedIncrement(&report->controlCursor);
         }
-        populationBranch = -2 - static_cast<LONG>(ReadGlobal<BYTE>(jp::menuPage)) -
-            256*static_cast<LONG>(ReadGlobal<BYTE>(jp::menuEntry)) - (InSaveMenu()?65536:0);
+        populationBranch = -2 - static_cast<LONG>(ReadGlobal<BYTE>((vc::A(jp::menuManager) + 0xF8))) -
+            256*static_cast<LONG>(ReadGlobal<BYTE>((vc::A(jp::menuManager) + 0x30))) - (InSaveMenu()?65536:0);
     }
     controlledPopulationBudget = false;
     if (controlStepping)
@@ -3738,7 +3796,7 @@ void __cdecl Idle(void* arg) {
         missionAudio.mismatchCall = missionAudio.count + 1;
     }
     expectedMissionAudio = nullptr;
-    if (wanted.captured && ReadGlobal<BYTE>(jp::retailReplayMode) != jp::retailPlaybackMode)
+    if (wanted.captured && ReadGlobal<BYTE>(vc::A(jp::retailReplayMode)) != jp::retailPlaybackMode)
         wanted.afterIdle = ReadWanted(GetPlayerWanted());
     if (wanted.captured || (movieRetailUpdate && retailStep.Active())) {
         if (!wanted.captured) {
@@ -3762,14 +3820,14 @@ void __cdecl Idle(void* arg) {
     bool timerMatched = true;
     bool retailMatched = true;
     if (observeTimer) {
-        const auto endFrame = ReadGlobal<DWORD>(jp::frameCounter);
+        const auto endFrame = ReadGlobal<DWORD>(vc::A(jp::frameCounter));
         const bool retailClock = retailStep.modeBefore == jp::retailPlaybackMode ||
                                  retailStep.modeAfter == jp::retailPlaybackMode;
         timerMatched = timer.Matches(endFrame) || (retailClock && timer.ordered && timer.updates);
         if (retailStep.Active()) {
             retailStep.timerDelta = endFrame - timer.firstFrame;
             retailStep.endFrame = endFrame;
-            retailStep.milliseconds = ReadGlobal<DWORD>(jp::gameClock);
+            retailStep.milliseconds = ReadGlobal<DWORD>(vc::A(jp::gameClock));
         } else
             retailStep = {};
         if (const auto* expected = ExpectedRetailStep(); movieRetailUpdate && expected)
@@ -3791,7 +3849,7 @@ void __cdecl Idle(void* arg) {
     }
     streamingFrame = nullptr;
     if (streamIoFrame) {
-        report->streamIo.priority[streamIoFrame - 1].afterIdle = ReadGlobal<BYTE>(streamingPriority);
+        report->streamIo.priority[streamIoFrame - 1].afterIdle = ReadGlobal<BYTE>(vc::A(streamingPriority));
         streamIoFrame = 0;
     }
     clockStep = false;
@@ -3801,7 +3859,7 @@ void __cdecl Idle(void* arg) {
     if (controlStepping && controlFrame.verified) {
         jp::PlayerState state;
         if (ReadPlaybackPlayer(state)) {
-            if (ReadGlobal<BYTE>(jp::retailReplayMode) != jp::retailPlaybackMode)
+            if (ReadGlobal<BYTE>(vc::A(jp::retailReplayMode)) != jp::retailPlaybackMode)
                 gameplayTrace->Store(jp::AfterIdle, state);
             controlFrame.gameplay = jp::GameplayDigest(state);
             controlFrame.rngSeed = state.afterIdle.rngSeed;
@@ -3813,19 +3871,19 @@ void __cdecl Idle(void* arg) {
     controlStepping = false;
     controlReplaying = false;
     InterlockedExchange(&report->idleOrder, (order << 4) | 6);
-    InterlockedExchange(&report->timerFrames, *reinterpret_cast<volatile LONG*>(jp::frameCounter));
-    InterlockedExchange(&report->milliseconds, *reinterpret_cast<volatile LONG*>(jp::gameClock));
+    InterlockedExchange(&report->timerFrames, *reinterpret_cast<volatile LONG*>(vc::A(jp::frameCounter)));
+    InterlockedExchange(&report->milliseconds, *reinterpret_cast<volatile LONG*>(vc::A(jp::gameClock)));
     if (control)
         PublishCutsceneSkip();
     LONG scale, step;
-    std::memcpy(&scale, reinterpret_cast<const void*>(jp::timeScale), sizeof scale);
-    std::memcpy(&step, reinterpret_cast<const void*>(jp::timeStep), sizeof step);
+    std::memcpy(&scale, reinterpret_cast<const void*>(vc::A(jp::timeScale)), sizeof scale);
+    std::memcpy(&step, reinterpret_cast<const void*>(vc::A(jp::timeStep)), sizeof step);
     InterlockedExchange(&report->timeScaleBits, scale);
     InterlockedExchange(&report->timeStepBits, step);
     InterlockedIncrement(&report->completed);
     if (control && (command == jp::Run || playbackFrame) && jp::Read(report->liveTelemetryEnabled)) {
         const bool gameplay = !paused && !controlUnavailable && arg &&
-            ReadGlobal<DWORD>(jp::platformGameState) == jp::platformPlayingGame;
+            ReadGlobal<DWORD>(vc::A(jp::platformGameState)) == vc::PlatformPlayingGame();
         if (!gameplay || jp::Read(report->worldCalls) != worldBeforeIdle)
             PublishLiveTelemetry(gameplay, playbackFrame != nullptr);
     }
@@ -3851,11 +3909,11 @@ void __cdecl Idle(void* arg) {
                 failure.inputMatched = playbackVerified;
                 failure.timerMatched = timerMatched;
                 failure.playerSampleAttempted = readyToSample;
-                failure.userPause = ReadGlobal<BYTE>(jp::userPause) != 0;
-                failure.codePause = ReadGlobal<BYTE>(jp::codePause) != 0;
-                failure.menuActive = ReadGlobal<BYTE>(jp::menuActive) != 0;
-                failure.cutsceneWorld = ReadGlobal<BYTE>(jp::cutsceneWorld) != 0;
-                failure.controlMask = ReadGlobal<WORD>(jp::playerControlsDisabled);
+                failure.userPause = ReadGlobal<BYTE>(vc::A(jp::userPause)) != 0;
+                failure.codePause = ReadGlobal<BYTE>(vc::A(jp::codePause)) != 0;
+                failure.menuActive = ReadGlobal<BYTE>((vc::A(jp::menuManager) + 0x38)) != 0;
+                failure.cutsceneWorld = ReadGlobal<BYTE>(vc::A(jp::cutsceneWorld)) != 0;
+                failure.controlMask = ReadGlobal<WORD>((vc::A(jp::controllerNew) + 0xF0));
             }
             InterlockedExchange(&report->command, afterPlayback);
             CancelPlaybackRngTrace();
@@ -3865,7 +3923,7 @@ void __cdecl Idle(void* arg) {
                 !retailMatched ? jp::retailMovieTraceError : timerMatched ? 2L : 11L;
             InterlockedExchange(&report->playbackError, error);
         } else {
-            if (gameplayTrace && ReadGlobal<BYTE>(jp::retailReplayMode) != jp::retailPlaybackMode)
+            if (gameplayTrace && ReadGlobal<BYTE>(vc::A(jp::retailReplayMode)) != jp::retailPlaybackMode)
                 gameplayTrace->Store(jp::AfterIdle, state);
             state.beforeWorld = beforeWorld;
             state.budget = populationBudget;
@@ -3877,7 +3935,7 @@ void __cdecl Idle(void* arg) {
                 // Explicitly report a menu-only highlight difference, never write to the game.
                 // Restrict to the two recorded save-page frames preceding Escape.
                 if (event.menuCandidate && menuUpdate && InSaveMenu() &&
-                    ReadGlobal<BYTE>(jp::menuPage)==15 && jp::GameplayDigest(state)!=event.gameplay) {
+                    ReadGlobal<BYTE>((vc::A(jp::menuManager) + 0xF8))==15 && jp::GameplayDigest(state)!=event.gameplay) {
                     auto copy=state;
                     copy.populationBranch=-66577; // page 15, entry 4, still open
                     if (jp::GameplayDigest(copy)==event.gameplay)
@@ -3900,7 +3958,7 @@ void __cdecl Idle(void* arg) {
                             if (behind==expected.seed) {
                                 event.adjustment=distance;
                                 for(int k=0;k<distance;++k)
-                                    reinterpret_cast<int(__cdecl*)()>(jp::rngDrawEntry)();
+                                    reinterpret_cast<int(__cdecl*)()>(vc::A(jp::rngDrawEntry))();
                                 break;
                             }
                         }
@@ -3960,31 +4018,34 @@ bool Install() {
         return false;
     const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
     const auto pe = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos->e_lfanew);
-    if (pe->FileHeader.Machine != IMAGE_FILE_MACHINE_I386 ||
-        pe->FileHeader.TimeDateStamp != jp::timestamp)
+    const auto detected = vc::DetectFromPe(pe->FileHeader.TimeDateStamp, pe->OptionalHeader.SizeOfImage);
+    if (pe->FileHeader.Machine != IMAGE_FILE_MACHINE_I386 || !vc::IsSupported(detected))
         return false;
+    vc::activeVersion = detected;
     constexpr BYTE readIndex[]{0x53, 0x8B, 0x0D, 0x18, 0xBB, 0x6D, 0x00, 0x51, 0xFF, 0x15};
+    constexpr BYTE readIndexIntl[]{0x53, 0x8B, 0x0D, 0xE0, 0xE9, 0x6D, 0x00, 0x51, 0xFF, 0x15};
     constexpr BYTE noAllocate[]{0x83, 0x7C, 0x24, 0x08, 0x00, 0x74, 0x3A};
-    const auto lookup = reinterpret_cast<const BYTE*>(jp::rngTlsLookup);
-    rngTlsLayout = std::memcmp(lookup, readIndex, sizeof readIndex) == 0 &&
+    const auto lookup = reinterpret_cast<const BYTE*>(vc::A(jp::rngTlsLookup));
+    rngTlsLayout = MatchSig(jp::rngTlsLookup, readIndex, readIndexIntl) &&
                    std::memcmp(lookup + 0x10, noAllocate, sizeof noAllocate) == 0;
-    const auto playerCall = reinterpret_cast<const BYTE*>(jp::playerLookup.address);
+    const auto playerSite = vc::Site(jp::playerLookup);
+    const auto playerCall = reinterpret_cast<const BYTE*>(playerSite.address);
     DWORD playerDisplacement;
     std::memcpy(&playerDisplacement, playerCall + 1, sizeof playerDisplacement);
     if (playerCall[0] != 0xE8 ||
-        jp::playerLookup.address + 5 + playerDisplacement != jp::playerLookup.target) {
-        report->attachAddress = jp::playerLookup.address;
+        playerSite.address + 5 + playerDisplacement != playerSite.target) {
+        report->attachAddress = playerSite.address;
         report->attachObserved = playerDisplacement;
         return false;
     }
     std::array<Hook, 11> hooks{{
-        {jp::idle, reinterpret_cast<VoidCall>(Idle), 0}, {jp::frontend, Frontend, 0},
-        {jp::timer, Timer, 0}, {jp::process, Process, 0}, {jp::pads, Pads, 0},
-        {jp::world, World, 0}, {jp::frontendTimer, FrontendTimer, 0},
-        {jp::keyboardCheatInput, reinterpret_cast<VoidCall>(KeyboardCheatCharacter), 0},
-        {jp::frontendPads, FrontendPads, 0},
-        {jp::populationUnderBudget, reinterpret_cast<VoidCall>(Population), 0},
-        {jp::populationOverBudget, reinterpret_cast<VoidCall>(Population), 0}
+        {vc::Site(jp::idle), reinterpret_cast<VoidCall>(Idle), 0}, {vc::Site(jp::frontend), Frontend, 0},
+        {vc::Site(jp::timer), Timer, 0}, {vc::Site(jp::process), Process, 0}, {vc::Site(jp::pads), Pads, 0},
+        {vc::Site(jp::world), World, 0}, {vc::Site(jp::frontendTimer), FrontendTimer, 0},
+        {vc::Site(jp::keyboardCheatInput), reinterpret_cast<VoidCall>(KeyboardCheatCharacter), 0},
+        {vc::Site(jp::frontendPads), FrontendPads, 0},
+        {vc::Site(jp::populationUnderBudget), reinterpret_cast<VoidCall>(Population), 0},
+        {vc::Site(jp::populationOverBudget), reinterpret_cast<VoidCall>(Population), 0}
     }};
     for (const auto& hook : hooks) {
         const auto code = reinterpret_cast<const BYTE*>(hook.site.address);
@@ -4036,7 +4097,7 @@ bool Install() {
         report->attachSeedValid = rng.rngValid;
         InterlockedExchange(&report->rngTraceInstalled, InstallRngTrace() ? 1 : 0);
         for (unsigned i = 0; i < std::size(addPopulationSites); ++i)
-            if (InstallTraceCall({addPopulationSites[i], addToPopulation}, reinterpret_cast<DWORD>(AddToPopulation)))
+            if (InstallTraceCall({addPopulationSites[i], vc::A(addToPopulation)}, reinterpret_cast<DWORD>(AddToPopulation)))
                 populationHookMask |= 1U << i;
         if (InstallTraceCall(findPedestrianSpawn, reinterpret_cast<DWORD>(TracePedestrianSpawn))) {
             populationHookMask |= 4;
@@ -4044,10 +4105,10 @@ bool Install() {
                 populationHookMask |= 8;
         }
         for (unsigned i = 0; i < std::size(wantedUpdateSites); ++i)
-            if (InstallTraceCall({wantedUpdateSites[i], updateWantedLevel}, reinterpret_cast<DWORD>(UpdateWantedLevel)))
+            if (InstallTraceCall({wantedUpdateSites[i], vc::A(updateWantedLevel)}, reinterpret_cast<DWORD>(UpdateWantedLevel)))
                 wantedHookMask |= 1U << i;
         for (unsigned i = 0; i < std::size(reportCrimeSites); ++i)
-            if (InstallTraceCall({reportCrimeSites[i], reportCrimeNow}, reinterpret_cast<DWORD>(ReportCrimeNow)))
+            if (InstallTraceCall({reportCrimeSites[i], vc::A(reportCrimeNow)}, reinterpret_cast<DWORD>(ReportCrimeNow)))
                 crimeHookMask |= 1U << i;
         const Hook audioHooks[]{
             {missionAudioLoad, reinterpret_cast<VoidCall>(LoadMissionAudio), 0},
@@ -4073,8 +4134,9 @@ bool Install() {
         // Check the initialized flag and the lookup of the stream handle by channel.
         constexpr BYTE streamStart[]{0x80, 0x79, 0x56, 0x00, 0x74, 0x17, 0x0F, 0xB6, 0x44,
                                      0x24, 0x04, 0x8B, 0x14, 0x85, 0x70, 0x56, 0x97, 0x00};
-        report->missionAudioClockHook = std::memcmp(reinterpret_cast<const void*>(missionAudioStreamStart.target),
-            streamStart, sizeof streamStart) == 0 &&
+        constexpr BYTE streamStartIntl[]{0x80, 0x79, 0x56, 0x00, 0x74, 0x17, 0x0F, 0xB6, 0x44,
+                                         0x24, 0x04, 0x8B, 0x14, 0x85, 0x68, 0x86, 0x97, 0x00};
+        report->missionAudioClockHook = MatchSig(missionAudioStreamStart.target, streamStart, streamStartIntl) &&
             InstallTraceCall(missionAudioStreamStart, reinterpret_cast<DWORD>(StartMissionAudioStream));
         report->missionAudioStatusHook = InstallTraceCall(missionAudioStreamPlaying,
             reinterpret_cast<DWORD>(MissionAudioStreamPlaying));

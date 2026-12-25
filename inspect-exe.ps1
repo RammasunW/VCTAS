@@ -29,6 +29,9 @@ try {
 $target = if ($timestamp -eq 0x40758BC6 -and $base -eq 0x400000 -and
     $hash -eq 'D3415027499D15589A33FEF4ACDE90B940D17FD6D47A5B617D791CC361E5AAF8') {
     'JP Capcom 2004 reference image'
+} elseif ($timestamp -eq 0x504D6947 -and $base -eq 0x400000 -and
+    $hash -eq '04E4DB72629EAA786FDD182AC224F4FD6D68806F5F4FE5C1FB5F756DC4DA11D7') {
+    'INTL 1.0 reference image'
 } else {
     'Unknown image'
 }

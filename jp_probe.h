@@ -7,6 +7,7 @@
 #include <string_view>
 #include "jp_input.h"
 #include "jp_telemetry.h"
+#include "game_layout.h"
 
 namespace jp {
 struct CallSite { DWORD address, target; };

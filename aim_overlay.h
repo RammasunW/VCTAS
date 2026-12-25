@@ -49,7 +49,7 @@ struct ShotTrace {
         V head=found?it->head:V{};
         DWORD pool{},header[3]{},player{};BYTE flag{},pi{},part=255,bleed=255,valid{};
         float hp=-1,armour=-1;
-        if(read(0x97c2b4,pool)&&read(pool,header)&&slot<header[2]&&read(header[1]+slot,flag)&&flag==BYTE(target)){
+        if(read(vc::A(0x97c2b4),pool)&&read(pool,header)&&slot<header[2]&&read(header[1]+slot,flag)&&flag==BYTE(target)){
             DWORD ped=header[0]+slot*0x6d8;
             WORD model{};
             if(read(ped+92,model)&&model==(target>>16)){
@@ -57,10 +57,10 @@ struct ShotTrace {
             }
         }
         V a{},b{};
-        bool segment=read(0xa0db4b,valid)&&valid&&read(0xa0a954,a)&&read(0xa0cde0,b)&&a.valid()&&b.valid();
+        bool segment=read(vc::A(0xa0db4b),valid)&&valid&&read(vc::A(0xa0a954),a)&&read(vc::A(0xa0cde0),b)&&a.valid()&&b.valid();
         int index=-1,active=-1,weapon=-1;
         Bullet bullets[100]{};
-        if(segment&&read(0xa0db0b,pi)&&pi<2&&read(0x947d30+pi*368,player)&&player&&read(0x77cb58,bullets)){
+        if(segment&&read(vc::A(0xa0db0b),pi)&&pi<2&&read(vc::A(0x947d30)+pi*368,player)&&player&&read(vc::A(0x77cb58),bullets)){
             for(int i=0;i<100;++i){
                 auto& q=bullets[i];
                 if(q.owner!=player||(q.weapon!=28&&q.weapon!=29)||!((q.pos-b).length()<.001f))continue;

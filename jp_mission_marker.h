@@ -29,8 +29,8 @@ inline std::optional<std::array<float, 3>> MissionMarkerPosition(std::span<const
         !matches(ip, {0xD6, 0, 4, 0, 0x38, 0, 2}) ||
         !matches(ip + 9, {4, 1, 0x4D, 0, 1}) || !matches(ip + 18, {0x4E, 0}))
         return {};
-    const auto enabled = word(ip + 7);
-    if (enabled % 4 || enabled + 4 > main.size() || dword(enabled) != 1)
+    const auto done = word(ip + 7);
+    if (done % 4 || done + 4 > main.size() || dword(done) == 1)
         return {};
 
     // IS_PLAYER_PLAYING and LOCATE_PLAYER_ANY_MEANS_3D, followed by the

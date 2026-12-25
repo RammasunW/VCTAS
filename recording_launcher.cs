@@ -27,9 +27,40 @@ internal sealed class Recording
     public bool HasClock { get; private set; }
     public bool CanRetake { get; private set; }
     public bool HideFade { get; private set; }
+    public string GameVersion { get; private set; }
+    public bool IsIntl { get { return GameVersion == "INTL 1.0"; } }
 
     private string NamePath { get { return Path.ChangeExtension(MoviePath, ".name.txt"); } }
     private string NotesPath { get { return Path.ChangeExtension(MoviePath, ".notes.txt"); } }
+
+    private static string DetectManifestVersion(string manifestPath)
+    {
+        try
+        {
+            var info = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(manifestPath));
+            object ver;
+            if (info != null && info.TryGetValue("GameVersion", out ver) && ver is string && !String.IsNullOrWhiteSpace((string)ver))
+                return (string)ver;
+            object files;
+            var gameFiles = info != null && info.TryGetValue("GameFiles", out files) ? files as Dictionary<string, object> : null;
+            object exeHash;
+            if (gameFiles != null && gameFiles.TryGetValue("gta-vc.exe", out exeHash) && exeHash is string)
+            {
+                string hash = (string)exeHash;
+                if (String.Equals(hash, "04E4DB72629EAA786FDD182AC224F4FD6D68806F5F4FE5C1FB5F756DC4DA11D7", StringComparison.OrdinalIgnoreCase) ||
+                    String.Equals(hash, "80F9E0D9C0E4925D63F25FE07382A2AAC508E804E0C96F9051459B2103CCD27A", StringComparison.OrdinalIgnoreCase))
+                    return "INTL 1.0";
+                if (String.Equals(hash, "D3415027499D15589A33FEF4ACDE90B940D17FD6D47A5B617D791CC361E5AAF8", StringComparison.OrdinalIgnoreCase) ||
+                    String.Equals(hash, "969114CCD4BF08D23E1D45608F4AA12ED850C450D55754B8F6E986F48924B122", StringComparison.OrdinalIgnoreCase))
+                    return "JP 2004";
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (ArgumentException) { }
+        catch (InvalidOperationException) { }
+        return "Unknown";
+    }
 
     public static IEnumerable<Recording> ReadFolder(string folder)
     {
@@ -60,18 +91,38 @@ internal sealed class Recording
                         MoviePath = path, Frames = (int)frames, MovieBytes = reader.BaseStream.Length,
                         Modified = File.GetLastWriteTime(path),
                         HasClock = schema >= 0x4A500003, CanRetake = schema >= 0x4A500004,
-                        HideFade = File.Exists(Path.Combine(folder, "preview-without-fade.v1"))
+                        HideFade = File.Exists(Path.Combine(folder, "preview-without-fade.v1")),
+                        GameVersion = DetectManifestVersion(Path.Combine(folder, "manifest.json"))
                     };
                     var folderName = new DirectoryInfo(folder).Name;
                     Guid runId;
-                    recording.Name = folderName.StartsWith("jp-", StringComparison.OrdinalIgnoreCase) &&
-                        Guid.TryParseExact(folderName.Substring(3), "N", out runId) ?
-                        "Run " + folderName.Substring(3, 8) : folderName;
+                    if (folderName.StartsWith("jp-", StringComparison.OrdinalIgnoreCase) &&
+                        Guid.TryParseExact(folderName.Substring(3), "N", out runId))
+                        recording.Name = "JP " + folderName.Substring(3, 8);
+                    else if (folderName.StartsWith("intl-", StringComparison.OrdinalIgnoreCase) &&
+                        Guid.TryParseExact(folderName.Substring(5), "N", out runId))
+                        recording.Name = "INTL " + folderName.Substring(5, 8);
+                    else
+                        recording.Name = folderName;
                     if (File.Exists(recording.NamePath))
                     {
                         var name = File.ReadLines(recording.NamePath).FirstOrDefault();
                         if (!String.IsNullOrWhiteSpace(name))
                             recording.Name = name;
+                    }
+                    else
+                    {
+                        try
+                        {
+                            var info = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(
+                                File.ReadAllText(Path.Combine(folder, "manifest.json")));
+                            object recName;
+                            if (info != null && info.TryGetValue("RecordingName", out recName) &&
+                                recName is string && !String.IsNullOrWhiteSpace((string)recName))
+                                recording.Name = (string)recName;
+                        }
+                        catch (IOException) { }
+                        catch (ArgumentException) { }
                     }
                     recordings.Add(recording);
                 }
@@ -128,26 +179,105 @@ internal sealed class LaunchResult
 internal sealed class InstallFolders
 {
     public string GameDirectory { get; set; }
+    public string IntlGameDirectory { get; set; }
     public string SavestateDirectory { get; set; }
+    public string IntlSavestateDirectory { get; set; }
+    public string DefaultGameVersion { get; set; }
     public string Language { get; set; }
     public string GameWindowStyle { get; set; }
     public bool SetGameWindowPosition { get; set; }
     public int GameWindowX { get; set; }
     public int GameWindowY { get; set; }
 
-    public string MissingFile(Func<string, string, string> text, bool optionalPatches)
+    public bool PreferIntl()
     {
-        if (String.IsNullOrWhiteSpace(GameDirectory) || String.IsNullOrWhiteSpace(SavestateDirectory))
-            return text("Choose the JP game and savestate provider folders.", "请选择日版游戏文件夹和即时存档工具文件夹。");
+        if (String.Equals(DefaultGameVersion, "INTL 1.0", StringComparison.OrdinalIgnoreCase) &&
+            !String.IsNullOrWhiteSpace(IntlGameDirectory))
+            return true;
+        if (String.Equals(DefaultGameVersion, "JP 2004", StringComparison.OrdinalIgnoreCase) &&
+            !String.IsNullOrWhiteSpace(GameDirectory))
+            return false;
+        return !String.IsNullOrWhiteSpace(IntlGameDirectory) && String.IsNullOrWhiteSpace(GameDirectory);
+    }
+
+    public string GameDirectoryFor(bool intl)
+    {
+        return intl ? IntlGameDirectory : GameDirectory;
+    }
+
+    public string SavestateDirectoryFor(bool intl)
+    {
+        if (intl)
+            return !String.IsNullOrWhiteSpace(IntlSavestateDirectory) ? IntlSavestateDirectory : SavestateDirectory;
+        return !String.IsNullOrWhiteSpace(SavestateDirectory) ? SavestateDirectory : IntlSavestateDirectory;
+    }
+
+    private static string CheckGameFolder(string folder, string label, Func<string, string, string> text, bool optionalPatches)
+    {
         var gameFiles = new[] { "gta-vc.exe", "Mss32.dll", @"data\main.scm" };
         if (!optionalPatches)
             gameFiles = gameFiles.Concat(RecordingLauncher.PatchFiles.Where(name => name != "d3d8.dll")).ToArray();
         foreach (string file in gameFiles)
-            if (!File.Exists(Path.Combine(GameDirectory, file)))
-                return String.Format(text("The Vice City folder needs {0}.", "游戏文件夹中缺少 {0}。"), file);
+            if (!File.Exists(Path.Combine(folder, file)))
+                return String.Format(text("The {0} folder needs {1}.", "{0}文件夹中缺少 {1}。"), label, file);
+        return null;
+    }
+
+    private static string CheckSavestateFolder(string folder, string label, Func<string, string, string> text)
+    {
         foreach (string file in new[] { "GTAVC-Savestates.exe", "savestate.dll", "savestate.ini" })
-            if (!File.Exists(Path.Combine(SavestateDirectory, file)))
-                return String.Format(text("The savestate provider folder needs {0}.", "即时存档工具文件夹中缺少 {0}。"), file);
+            if (!File.Exists(Path.Combine(folder, file)))
+                return String.Format(text("The {0} folder needs {1}.", "{0}文件夹中缺少 {1}。"), label, file);
+        return null;
+    }
+
+    public string MissingGameFile(bool intl, Func<string, string, string> text, bool optionalPatches)
+    {
+        string folder = GameDirectoryFor(intl);
+        string label = intl ? text("Vice City INTL", "国际版《罪恶都市》") : text("Vice City JP", "日版《罪恶都市》");
+        if (String.IsNullOrWhiteSpace(folder))
+            return String.Format(text("Set the {0} game folder in Setup.", "请在“设置”中指定{0}游戏文件夹。"), label);
+        return CheckGameFolder(folder, label, text, optionalPatches);
+    }
+
+    public string MissingSavestateFile(bool intl, Func<string, string, string> text)
+    {
+        string folder = SavestateDirectoryFor(intl);
+        string label = intl ? text("INTL savestate provider", "国际版即时存档工具") : text("JP savestate provider", "日版即时存档工具");
+        if (String.IsNullOrWhiteSpace(folder))
+            return String.Format(text("Set the {0} folder in Setup.", "请在“设置”中指定{0}文件夹。"), label);
+        return CheckSavestateFolder(folder, label, text);
+    }
+
+    public string MissingFile(Func<string, string, string> text, bool optionalPatches)
+    {
+        bool hasJp = !String.IsNullOrWhiteSpace(GameDirectory);
+        bool hasIntl = !String.IsNullOrWhiteSpace(IntlGameDirectory);
+        bool hasJpProvider = !String.IsNullOrWhiteSpace(SavestateDirectory);
+        bool hasIntlProvider = !String.IsNullOrWhiteSpace(IntlSavestateDirectory);
+        if ((!hasJp && !hasIntl) || (!hasJpProvider && !hasIntlProvider))
+            return text("Choose a Vice City game folder (JP or INTL) and a savestate provider folder (JP or INTL).",
+                        "请选择《罪恶都市》游戏文件夹（日版或国际版）和即时存档工具文件夹（日版或国际版）。");
+        if (hasJp)
+        {
+            string problem = CheckGameFolder(GameDirectory, text("Vice City JP", "日版《罪恶都市》"), text, optionalPatches);
+            if (problem != null) return problem;
+        }
+        if (hasIntl)
+        {
+            string problem = CheckGameFolder(IntlGameDirectory, text("Vice City INTL", "国际版《罪恶都市》"), text, optionalPatches);
+            if (problem != null) return problem;
+        }
+        if (hasJpProvider)
+        {
+            string problem = CheckSavestateFolder(SavestateDirectory, text("JP savestate provider", "日版即时存档工具"), text);
+            if (problem != null) return problem;
+        }
+        if (hasIntlProvider)
+        {
+            string problem = CheckSavestateFolder(IntlSavestateDirectory, text("INTL savestate provider", "国际版即时存档工具"), text);
+            if (problem != null) return problem;
+        }
         return null;
     }
 }
@@ -398,7 +528,8 @@ internal sealed partial class RecordingLauncher : Form
         library.BackColor = Surface;
         library.ForeColor = Ink;
         library.Columns.Add(L("Recording", "录像"));
-        library.Columns.Add(L("Take", "版本"));
+        library.Columns.Add(L("Game", "游戏版本"));
+        library.Columns.Add(L("Take", "类型"));
         library.Columns.Add(L("Frames", "帧数"), 73, HorizontalAlignment.Right);
         library.Columns.Add(L("Movie size", "录像大小"), 85, HorizontalAlignment.Right);
         library.Columns.Add(L("Exported", "导出时间"));
@@ -426,15 +557,16 @@ internal sealed partial class RecordingLauncher : Form
     private void ResizeLibraryColumns()
     {
         var columns = library.Columns;
-        columns[1].Width = Math.Max(MeasureColumn(L("Alternate", "分支")), MeasureColumn(columns[1].Text));
-        columns[2].Width = MeasureColumn("100,000");
-        columns[3].Width = Math.Max(MeasureColumn("192.0 MiB"), MeasureColumn(columns[3].Text));
+        columns[1].Width = Math.Max(MeasureColumn("INTL 1.0"), MeasureColumn(columns[1].Text));
+        columns[2].Width = Math.Max(MeasureColumn(L("Alternate", "分支")), MeasureColumn(columns[2].Text));
+        columns[3].Width = MeasureColumn("100,000");
+        columns[4].Width = Math.Max(MeasureColumn("192.0 MiB"), MeasureColumn(columns[4].Text));
         string date = new DateTime(2000, 12, 31, 23, 59, 0).ToString("MMM d, HH:mm");
         int dateWidth = MeasureColumn(date);
         int available = library.ClientSize.Width - DpiPixels(18) -
-            columns[1].Width - columns[2].Width - columns[3].Width;
-        columns[4].Width = available >= DpiPixels(100) + dateWidth ? dateWidth : 0;
-        columns[0].Width = Math.Max(DpiPixels(70), available - columns[4].Width);
+            columns[1].Width - columns[2].Width - columns[3].Width - columns[4].Width;
+        columns[5].Width = available >= DpiPixels(100) + dateWidth ? dateWidth : 0;
+        columns[0].Width = Math.Max(DpiPixels(70), available - columns[5].Width);
     }
 
     private int MeasureColumn(string sample)
@@ -515,7 +647,7 @@ internal sealed partial class RecordingLauncher : Form
         AddCheckBox(pane, expanded, L("Expanded address space (LAA)", "扩展地址空间（LAA）"));
         expanded.CheckedChanged += delegate { UpdateActions(); };
         expanded.MouseUp += delegate(object sender, MouseEventArgs e) {
-            if (e.Button == MouseButtons.Right) ExpandedFolder(true);
+            if (e.Button == MouseButtons.Right) ExpandedFolder(true, selected != null ? selected.IsIntl : installs.PreferIntl());
         };
         d3d9.CheckedChanged += delegate { UpdateActions(); };
         d3d9.MouseUp += delegate(object sender, MouseEventArgs e) {
@@ -645,9 +777,9 @@ internal sealed partial class RecordingLauncher : Form
                 if (item.Name.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) < 0 &&
                     Path.GetFileName(item.Folder).IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
                     continue;
-                var row = new ListViewItem(new[] { item.Name, TakeText(item), item.Frames.ToString("N0"), FormatSize(item.MovieBytes),
+                var row = new ListViewItem(new[] { item.Name, item.GameVersion, TakeText(item), item.Frames.ToString("N0"), FormatSize(item.MovieBytes),
                     item.Modified.ToString("MMM d, HH:mm") }) {
-                    Tag = item, ToolTipText = item.Name + Environment.NewLine + L("Exported ", "导出时间 ") + item.Modified.ToString("g")
+                    Tag = item, ToolTipText = item.Name + " (" + item.GameVersion + ")" + Environment.NewLine + L("Exported ", "导出时间 ") + item.Modified.ToString("g")
                 };
                 library.Items.Add(row);
                 if (String.Equals(currentPath, item.MoviePath, StringComparison.OrdinalIgnoreCase))
@@ -781,8 +913,8 @@ internal sealed partial class RecordingLauncher : Form
         var action = Mode;
         bool canLaunch = available && (action == LaunchMode.Replay || (action == LaunchMode.Preview ? selected.HasClock : selected.CanRetake));
         recordingName.Text = selected == null ? L("No recording selected", "未选择录像") : selected.Name;
-        details.Text = selected == null ? "" : String.Format(L("{0} take  \u00b7  {1:N0} frames  \u00b7  {2:mm\\:ss}",
-            "{0}  \u00b7  {1:N0} 帧  \u00b7  {2:mm\\:ss}"), TakeText(selected), selected.Frames, TimeSpan.FromSeconds(selected.Frames / 30.0));
+        details.Text = selected == null ? "" : String.Format(L("{0}  \u00b7  {1}  \u00b7  {2:N0} frames  \u00b7  {3:mm\\:ss}",
+            "{0}  \u00b7  {1}  \u00b7  {2:N0} 帧  \u00b7  {3:mm\\:ss}"), selected.GameVersion, TakeText(selected), selected.Frames, TimeSpan.FromSeconds(selected.Frames / 30.0));
         frame.Minimum = action == LaunchMode.Replay ? 0 : 1;
         checkpointPicker.Enabled = canLaunch && (action == LaunchMode.Replay || action == LaunchMode.Retake);
         frame.Maximum = selected == null ? 1 : Math.Min(action == LaunchMode.Preview ? 1000 : 99999, selected.Frames);
@@ -1122,29 +1254,42 @@ internal sealed partial class RecordingLauncher : Form
     private bool ConfigureInstalls(bool requireFolders = false)
     {
         using (var dialog = new Form {
-            Text = L("Set up Vice City JP", "设置日版《罪恶都市》"), Font = Font, ClientSize = new Size(550, 324),
+            Text = L("Set up Vice City (JP / INTL)", "设置《罪恶都市》（日版 / 国际版）"), Font = Font, ClientSize = new Size(550, 496),
             StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
             BackColor = Background, ForeColor = Ink, MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false
         })
         {
-            var fields = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14), ColumnCount = 2, RowCount = 8 };
+            var fields = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14), ColumnCount = 2, RowCount = 13 };
             fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
             fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
             fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
             fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
+            fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
+            fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
+            fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
+            fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
+            fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
             fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
             fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
             fields.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
             fields.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var game = AddInstallField(fields, dialog, 0, L("Vice City JP game folder", "《罪恶都市》日版游戏文件夹"), installs.GameDirectory);
-            var provider = AddInstallField(fields, dialog, 2, L("Crab1k Vice City savestate provider folder", "Crab1k《罪恶都市》即时存档工具文件夹"), installs.SavestateDirectory);
+            var intlGame = AddInstallField(fields, dialog, 2, L("Vice City INTL game folder", "《罪恶都市》国际版游戏文件夹"), installs.IntlGameDirectory);
+            var provider = AddInstallField(fields, dialog, 4, L("JP savestate provider folder", "日版即时存档工具文件夹"), installs.SavestateDirectory);
+            var intlProvider = AddInstallField(fields, dialog, 6, L("INTL savestate provider folder", "国际版即时存档工具文件夹"), installs.IntlSavestateDirectory);
+            var defaultVersion = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+            defaultVersion.Items.AddRange(new object[] { "JP 2004", "INTL 1.0" });
+            defaultVersion.SelectedIndex = installs.PreferIntl() ? 1 : 0;
+            var defaultVersionField = Field(L("New recording version", "新建录像默认版本"), defaultVersion);
+            fields.Controls.Add(defaultVersionField, 0, 8);
+            fields.SetColumnSpan(defaultVersionField, 2);
             var language = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
             language.Items.AddRange(new object[] { L("Auto (Windows)", "自动（跟随 Windows）"), "English", "简体中文" });
             language.SelectedIndex = Math.Max(0, Array.IndexOf(LanguageCodes, installs.Language));
             var languages = Field(L("Language", "语言"), language);
-            fields.Controls.Add(languages, 0, 4);
+            fields.Controls.Add(languages, 0, 9);
             fields.SetColumnSpan(languages, 2);
             var windowStyle = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
             windowStyle.Items.AddRange(new object[] {
@@ -1152,7 +1297,7 @@ internal sealed partial class RecordingLauncher : Form
             });
             windowStyle.SelectedIndex = Math.Max(0, Array.IndexOf(WindowStyles, installs.GameWindowStyle));
             var window = Field(L("Game window", "游戏窗口"), windowStyle);
-            fields.Controls.Add(window, 0, 5);
+            fields.Controls.Add(window, 0, 10);
             fields.SetColumnSpan(window, 2);
 
             var position = new CheckBox {
@@ -1170,7 +1315,7 @@ internal sealed partial class RecordingLauncher : Form
                 position, new Label { Text = "X", AutoSize = true, Margin = new Padding(3, 6, 1, 0) }, x,
                 new Label { Text = "Y", AutoSize = true, Margin = new Padding(3, 6, 1, 0) }, y
             });
-            fields.Controls.Add(coordinates, 0, 6);
+            fields.Controls.Add(coordinates, 0, 11);
             fields.SetColumnSpan(coordinates, 2);
             var buttons = Buttons();
             buttons.Anchor = AnchorStyles.Right;
@@ -1180,14 +1325,19 @@ internal sealed partial class RecordingLauncher : Form
                 {
                     var selection = new InstallFolders {
                         GameDirectory = String.IsNullOrWhiteSpace(game.Text) ? "" : Path.GetFullPath(game.Text.Trim()),
+                        IntlGameDirectory = String.IsNullOrWhiteSpace(intlGame.Text) ? "" : Path.GetFullPath(intlGame.Text.Trim()),
                         SavestateDirectory = String.IsNullOrWhiteSpace(provider.Text) ? "" : Path.GetFullPath(provider.Text.Trim()),
+                        IntlSavestateDirectory = String.IsNullOrWhiteSpace(intlProvider.Text) ? "" : Path.GetFullPath(intlProvider.Text.Trim()),
+                        DefaultGameVersion = defaultVersion.SelectedIndex == 1 ? "INTL 1.0" : "JP 2004",
                         Language = LanguageCodes[language.SelectedIndex],
                         GameWindowStyle = WindowStyles[windowStyle.SelectedIndex],
                         SetGameWindowPosition = position.Checked,
                         GameWindowX = (int)x.Value, GameWindowY = (int)y.Value
                     };
                     var problem = requireFolders || selection.GameDirectory != (installs.GameDirectory ?? "") ||
-                        selection.SavestateDirectory != (installs.SavestateDirectory ?? "") ?
+                        selection.IntlGameDirectory != (installs.IntlGameDirectory ?? "") ||
+                        selection.SavestateDirectory != (installs.SavestateDirectory ?? "") ||
+                        selection.IntlSavestateDirectory != (installs.IntlSavestateDirectory ?? "") ?
                         selection.MissingFile(L, OptionalPatches) : null;
                     if (problem != null)
                     {
@@ -1208,7 +1358,7 @@ internal sealed partial class RecordingLauncher : Form
             var hotkeys = new Button();
             ConfigureButton(hotkeys,L("Hotkeys…","快捷键…"),108,delegate{ EditKeys(dialog); });
             buttons.Controls.AddRange(new Control[] { hotkeys, save, cancel });
-            fields.Controls.Add(buttons, 0, 7);
+            fields.Controls.Add(buttons, 0, 12);
             fields.SetColumnSpan(buttons, 2);
             dialog.Controls.Add(fields);
             dialog.AcceptButton = save;
@@ -1282,15 +1432,17 @@ internal sealed partial class RecordingLauncher : Form
         return ChooseD3D9Folder();
     }
 
-    private string ExpandedFolder(bool choose)
+    private string ExpandedFolder(bool choose, bool intl)
     {
         bool wrapper = d3d9.Checked;
-        string preference = Path.Combine(build, wrapper ? "launcher-laa-d3d9.txt" : "launcher-laa-native.txt");
+        string prefix = intl ? "launcher-laa-intl-" : "launcher-laa-";
+        string label = intl ? L("INTL", "国际版") : L("JP", "日版");
+        string preference = Path.Combine(build, prefix + (wrapper ? "d3d9.txt" : "native.txt"));
         try {
             string folder = !choose && File.Exists(preference) ? File.ReadAllText(preference).Trim() : null;
             if (folder == null || !File.Exists(Path.Combine(folder, "gta-vc.exe"))) {
                 using (var picker = new FolderBrowserDialog {
-                    Description = L("Choose a separate JP LAA game folder", "请选择单独的日版 LAA 游戏目录") +
+                    Description = String.Format(L("Choose a separate {0} LAA game folder", "请选择单独的{0} LAA 游戏目录"), label) +
                         (wrapper ? " (d3d8to9)" : " (D3D8)"), ShowNewFolderButton = false }) {
                     if (picker.ShowDialog(this) != DialogResult.OK) return null;
                     folder = picker.SelectedPath;
@@ -1334,7 +1486,7 @@ internal sealed partial class RecordingLauncher : Form
         if (useExpanded) args.Add("-ExpandedAddressSpace");
         if (d3d9.Checked && (action == LaunchMode.Replay || action == LaunchMode.Verify))
         {
-            var folder = useExpanded ? ExpandedFolder(false) : ResolveD3D9Folder();
+            var folder = useExpanded ? ExpandedFolder(false, selected.IsIntl) : ResolveD3D9Folder();
             if (folder == null) return;
             args.AddRange(new[] { "-GameDirectory", folder, "-AllowUserSettingsChange" });
             if (CrossPluginReplay) args.Add("-AllowPluginChanges");
@@ -1342,9 +1494,19 @@ internal sealed partial class RecordingLauncher : Form
         else
         {
             if (useExpanded) {
-                var folder = ExpandedFolder(false);
+                var folder = ExpandedFolder(false, selected.IsIntl);
                 if (folder == null) return;
                 args.AddRange(new[] { "-GameDirectory", folder });
+            }
+            else if (selected.GameVersion == "INTL 1.0" || selected.GameVersion == "JP 2004")
+            {
+                string targetMissing = installs.MissingGameFile(selected.IsIntl, L, OptionalPatches);
+                if (targetMissing != null)
+                {
+                    ShowProblem(targetMissing);
+                    return;
+                }
+                args.AddRange(new[] { "-GameDirectory", installs.GameDirectoryFor(selected.IsIntl) });
             }
             if (allowSettings.Checked && !(recordedActions.Enabled && recordedActions.Checked))
                 args.Add("-AllowUserSettingsChange");
@@ -1360,12 +1522,107 @@ internal sealed partial class RecordingLauncher : Form
             L("In gameplay, freeze with Insert, then press F8 and F9 to start playback.", "进入游戏后，按 Insert 冻结，再按 F8、F9 开始回放。"));
     }
 
+    private string PromptRecordingName(string title, string defaultName)
+    {
+        using (var dialog = new Form { Text = title, Font = Font, FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(420, 113), MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false })
+        using (var name = new TextBox { Text = defaultName, MaxLength = 100, Location = new Point(14, 14), Width = 392, AccessibleName = L("Recording name", "录像名称") })
+        using (var ok = new Button { Text = L("Start", "开始"), Location = new Point(205, 60), Width = 94, DialogResult = DialogResult.OK })
+        using (var cancel = new Button { Text = L("Cancel", "取消"), Location = new Point(312, 60), Width = 94, DialogResult = DialogResult.Cancel })
+        {
+            dialog.Controls.AddRange(new Control[] { name, ok, cancel });
+            dialog.AcceptButton = ok;
+            dialog.CancelButton = cancel;
+            dialog.AutoScaleDimensions = new SizeF(96, 96);
+            dialog.AutoScaleMode = AutoScaleMode.Dpi;
+            name.SelectAll();
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+                return null;
+            return String.IsNullOrWhiteSpace(name.Text) ? defaultName : name.Text.Trim();
+        }
+    }
+
     private void StartNewRecording()
     {
-        var args = new List<string> { "-RecordMovie" };
+        bool useIntl = installs.PreferIntl();
+        string defaultName = (useIntl ? "INTL " : "JP ") + DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+        string recName = PromptRecordingName(L("New recording name", "新建录像名称"), defaultName);
+        if (recName == null)
+            return;
+        string missing = installs.MissingGameFile(useIntl, L, OptionalPatches);
+        var args = new List<string> { "-RecordMovie", "-RecordingName", recName };
+        if (missing == null)
+            args.AddRange(new[] { "-GameDirectory", installs.GameDirectoryFor(useIntl) });
         if (traceMission.Checked)
             args.Add("-TraceMission");
         StartGame(args, L("In gameplay, freeze with Insert, then click Record from here in the timeline.", "进入游戏后，按 Insert 冻结，再点击时间轴中的“从此处录制”。"));
+    }
+
+    private static bool? DetectExeIsIntl(string gameFolder)
+    {
+        try
+        {
+            string exePath = Path.Combine(gameFolder, "gta-vc.exe");
+            if (!File.Exists(exePath)) return null;
+            using (var stream = File.OpenRead(exePath))
+            using (var reader = new BinaryReader(stream))
+            {
+                if (stream.Length < 64 || reader.ReadUInt16() != 0x5A4D) return null;
+                stream.Seek(60, SeekOrigin.Begin);
+                int pe = reader.ReadInt32();
+                if (pe < 64 || pe > stream.Length - 24) return null;
+                stream.Seek(pe, SeekOrigin.Begin);
+                if (reader.ReadUInt32() != 0x4550) return null;
+                reader.ReadUInt16(); // machine
+                reader.ReadUInt16(); // sections
+                uint timestamp = reader.ReadUInt32();
+                if (timestamp == 0x504D6947u) return true;
+                if (timestamp == 0x40758BC6u) return false;
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return null;
+    }
+
+    private static bool HasLocalUserFiles(string gameDirectory)
+    {
+        return !String.IsNullOrWhiteSpace(gameDirectory) &&
+            File.Exists(Path.Combine(gameDirectory, "dinput8.dll")) &&
+            File.Exists(Path.Combine(gameDirectory, "zz_VC-LocalUserFiles.asi"));
+    }
+
+    private string CheckUserSettingsVersion(bool launchIntl, string gameDirectory)
+    {
+        bool local = HasLocalUserFiles(gameDirectory);
+        string settingsFolder = local
+            ? Path.Combine(gameDirectory, "userfiles")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "GTA Vice City User Files");
+        string setPath = Path.Combine(settingsFolder, "gta_vc.set");
+        string locationEn = local ? settingsFolder : @"Documents\GTA Vice City User Files";
+        string locationZh = local ? settingsFolder : @"文档\GTA Vice City User Files";
+        if (!File.Exists(setPath))
+            return null;
+        try
+        {
+            byte[] raw = File.ReadAllBytes(setPath);
+            if (raw.Length < 1700)
+                return null;
+            int lang = raw[raw.Length - 4];
+            if (launchIntl && lang == 5)
+                return String.Format(
+                    L("Launch blocked: \"{0}\" contains JP 2004 settings (language byte 5), which are incompatible with INTL 1.0.\n\nReplace or move gta_vc.set under {1} before launching INTL.",
+                      "已阻止启动：“{0}”包含日版（JP 2004）设置（语言字节 5），与国际版（INTL 1.0）不兼容。\n\n请在启动国际版前替换或移走“{2}”中的 gta_vc.set。"),
+                    setPath, locationEn, locationZh);
+            if (!launchIntl && lang >= 0 && lang <= 4)
+                return String.Format(
+                    L("Launch blocked: \"{0}\" contains INTL 1.0 settings (language byte {1}), which are incompatible with JP 2004.\n\nReplace or move gta_vc.set under {2} before launching JP.",
+                      "已阻止启动：“{0}”包含国际版（INTL 1.0）设置（语言字节 {1}），与日版（JP 2004）不兼容。\n\n请在启动日版前替换或移走“{3}”中的 gta_vc.set。"),
+                    setPath, lang, locationEn, locationZh);
+        }
+        catch (IOException error) { return error.Message; }
+        catch (UnauthorizedAccessException error) { return error.Message; }
+        return null;
     }
 
     private static IEnumerable<string> InstalledPluginPaths(string gameDirectory)
@@ -1404,9 +1661,17 @@ internal sealed partial class RecordingLauncher : Form
         var serializer = new JavaScriptSerializer();
         var patchHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var pluginHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (OptionalPatches && Directory.Exists(installs.GameDirectory))
+        string activeGameDir = installs.GameDirectoryFor(installs.PreferIntl());
+        string expectedExeHash = null;
+        if (!String.IsNullOrWhiteSpace(activeGameDir) && File.Exists(Path.Combine(activeGameDir, "gta-vc.exe")))
         {
-            string gameDirectory = Path.GetFullPath(installs.GameDirectory);
+            using (var sha = SHA256.Create())
+            using (var fs = File.OpenRead(Path.Combine(activeGameDir, "gta-vc.exe")))
+                expectedExeHash = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "");
+        }
+        if (OptionalPatches && !String.IsNullOrWhiteSpace(activeGameDir) && Directory.Exists(activeGameDir))
+        {
+            string gameDirectory = Path.GetFullPath(activeGameDir);
             int relativeOffset = gameDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Length + 1;
             using (var sha256 = SHA256.Create())
             {
@@ -1432,6 +1697,9 @@ internal sealed partial class RecordingLauncher : Form
                 var info = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(manifest));
                 object files;
                 var gameFiles = info.TryGetValue("GameFiles", out files) ? files as Dictionary<string, object> : null;
+                if (expectedExeHash != null && (gameFiles == null || !gameFiles.ContainsKey("gta-vc.exe") ||
+                    !String.Equals(gameFiles["gta-vc.exe"] as string, expectedExeHash, StringComparison.OrdinalIgnoreCase)))
+                    continue;
                 if (OptionalPatches)
                 {
                     if (gameFiles == null || PatchFiles.Any(name => gameFiles.ContainsKey(name) != patchHashes.ContainsKey(name)))
@@ -1458,6 +1726,7 @@ internal sealed partial class RecordingLauncher : Form
 
     private void StartOpening()
     {
+        bool useIntl = installs.PreferIntl();
         string clock;
         try { clock = FindOpeningClock(); }
         catch (IOException error) { ShowProblem(error.Message); return; }
@@ -1472,8 +1741,15 @@ internal sealed partial class RecordingLauncher : Form
                 clock = browse.FileName;
             }
         }
-        StartGame(new[] { "-OpeningTest", "-OpeningSkipFrame", "17", "-OpeningClockLog", clock,
-            "-OpeningRetakeFrame", "0", "-TraceMission" },
+        string defaultName = (useIntl ? "INTL Opening " : "JP Opening ") + DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+        string recName = PromptRecordingName(L("New NoSSU opening name", "新建 NoSSU 开局名称"), defaultName);
+        if (recName == null)
+            return;
+        var args = new List<string> { "-OpeningTest", "-OpeningSkipFrame", "17", "-OpeningClockLog", clock,
+            "-OpeningRetakeFrame", "0", "-TraceMission", "-RecordingName", recName };
+        if (installs.MissingGameFile(useIntl, L, OptionalPatches) == null)
+            args.AddRange(new[] { "-GameDirectory", installs.GameDirectoryFor(useIntl) });
+        StartGame(args,
             L("The opening is frozen at frame 0. Click Record from here or Set start in the timeline.", "开局已冻结在第 0 帧。点击时间轴中的“从此处录制”或“设置起点”。"));
     }
 
@@ -1483,8 +1759,27 @@ internal sealed partial class RecordingLauncher : Form
             return;
         var options = arguments.ToList();
         if (!options.Contains("-GameDirectory"))
-            options.AddRange(new[] { "-GameDirectory", installs.GameDirectory });
-        options.AddRange(new[] { "-SavestateDirectory", installs.SavestateDirectory });
+            options.AddRange(new[] { "-GameDirectory", installs.GameDirectoryFor(installs.PreferIntl()) });
+        string selectedGameDir = options[options.IndexOf("-GameDirectory") + 1];
+        bool? exeIsIntl = DetectExeIsIntl(selectedGameDir);
+        if (exeIsIntl.HasValue)
+        {
+            string setMismatch = CheckUserSettingsVersion(exeIsIntl.Value, selectedGameDir);
+            if (setMismatch != null)
+            {
+                status.Text = L("Launch blocked due to gta_vc.set version mismatch.", "因 gta_vc.set 版本不匹配，已阻止启动。");
+                ShowProblem(setMismatch);
+                return;
+            }
+        }
+        bool launchIntl = exeIsIntl ?? installs.PreferIntl();
+        string providerProblem = installs.MissingSavestateFile(launchIntl, L);
+        if (providerProblem != null)
+        {
+            ShowProblem(providerProblem);
+            return;
+        }
+        options.AddRange(new[] { "-SavestateDirectory", installs.SavestateDirectoryFor(launchIntl) });
         if (installs.GameWindowStyle == "Framed" || installs.GameWindowStyle == "Borderless")
             options.AddRange(new[] { "-GameWindowStyle", installs.GameWindowStyle });
         if (installs.SetGameWindowPosition)

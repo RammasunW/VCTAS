@@ -68,19 +68,25 @@ param(
     [int] $TraceStreamingIO,
     [switch] $AllowUserSettingsChange,
     [switch] $RecordedActions,
-    [switch] $AllowPluginChanges
+    [switch] $AllowPluginChanges,
+    [string] $RecordingName
 )
 
 $ErrorActionPreference = 'Stop'
 if ($VirtualizedLoader -and $FallbackLoader) { throw 'Choose one checkpoint loader.' }
-$virtualHash = 'FBA346BECE9FC9256D4264A46A3A1F8982B20E8B4F31FC5F9C4C1168009A3C7D'
+$virtualHash = '74656F4E2512A1C8DE78EFD6D4AD958E89A49B0F2706B1BF2853CA0C1D58E0B7'
+$knownVirtualHashes = @(
+    '74656F4E2512A1C8DE78EFD6D4AD958E89A49B0F2706B1BF2853CA0C1D58E0B7', # gpu-drive-intl (dual JP + INTL)
+    'FBA346BECE9FC9256D4264A46A3A1F8982B20E8B4F31FC5F9C4C1168009A3C7D'  # legacy JP gpu-drive
+)
 if ($VirtualizedLoader) {
     if ($ReuseCheckpointGraphics) { throw 'Virtualized mode requires disk checkpoint loads.' }
     $DiskCheckpointLoads = [switch]$true
     $virtualPath = Join-Path $PSScriptRoot 'virtualized\savestate.dll'
-    if (!(Test-Path -LiteralPath $virtualPath) -or (Get-FileHash -LiteralPath $virtualPath).Hash -ne $virtualHash) {
+    if (!(Test-Path -LiteralPath $virtualPath) -or (Get-FileHash -LiteralPath $virtualPath).Hash -notin $knownVirtualHashes) {
         throw 'Virtualized loader missing or changed. Select Original provider. 虚拟化加载器缺失或已更改，请选择备用加载器。'
     }
+    $virtualHash = (Get-FileHash -LiteralPath $virtualPath).Hash
 }
 if ($DiskCheckpointLoads -and $ReuseCheckpointGraphics) {
     throw 'Choose disk recreation or reuse of same-session graphics.'
@@ -178,25 +184,35 @@ function Read-MissionClockClip([string] $Path) {
     }
 }
 
-function Get-JpMissionAudioFiles([string] $Executable) {
-    # The fingerprint is checked before reading these two tables in the JP .data section.
+function Get-JpMissionAudioFiles([string] $Executable, [bool] $Intl = $false) {
+    # The fingerprint is checked before reading these two tables in the .data section.
     $bytes = [IO.File]::ReadAllBytes($Executable)
-    $dataDelta = 0x681000 - 0x27EC00
-    $labels = 0x6AD580 - $dataDelta
-    $files = 0x69AFA8 - $dataDelta
+    if ($Intl) {
+        $dataDelta = 0x683000 - 0x280A00
+        $dataMin = 0x280A00
+        $dataMax = 0x2DD400
+        $labels = 0x6B0250 - $dataDelta
+        $files = 0x69DC78 - $dataDelta
+    } else {
+        $dataDelta = 0x681000 - 0x27EC00
+        $dataMin = 0x27EC00
+        $dataMax = 0x2DA800
+        $labels = 0x6AD580 - $dataDelta
+        $files = 0x69AFA8 - $dataDelta
+    }
     $encoding = [Text.Encoding]::ASCII
     $result = [ordered]@{}
     for ($i = 0; $i -lt 1121; $i++) {
         $label = [BitConverter]::ToUInt32($bytes, $labels + 8 * $i) - $dataDelta
         $id = [BitConverter]::ToUInt32($bytes, $labels + 8 * $i + 4)
-        if ($label -lt 0x27EC00 -or $label + 9 -gt 0x2DA800 -or $id -lt 103 -or $id -gt 1223) {
-            throw 'Invalid JP mission audio table.'
+        if ($label -lt $dataMin -or $label + 9 -gt $dataMax -or $id -lt 103 -or $id -gt 1223) {
+            throw 'Invalid mission audio table.'
         }
         $name = $encoding.GetString($bytes, $label, 9).Split([char]0)[0].ToLowerInvariant()
         $path = $encoding.GetString($bytes, $files + 25 * $id, 25).Split([char]0)[0]
         if ($name -cnotmatch '^[a-z0-9_]{1,8}$' -or $path -notmatch '^AUDIO\\[A-Z0-9_]{1,14}\.WAV$' -or
             $result.Contains($name)) {
-            throw "Invalid JP mission audio entry $name ($id)."
+            throw "Invalid mission audio entry $name ($id)."
         }
         $result.Add($name, $path)
     }
@@ -406,16 +422,32 @@ if ($Control) {
 }
 $game = (Resolve-Path -LiteralPath (Join-Path $GameDirectory 'gta-vc.exe')).ProviderPath
 $fingerprint = & (Join-Path $PSScriptRoot 'inspect-exe.ps1') -Path $game
-$laaTest = $fingerprint.SHA256 -eq '969114CCD4BF08D23E1D45608F4AA12ED850C450D55754B8F6E986F48924B122'
+$jpLaaHash = '969114CCD4BF08D23E1D45608F4AA12ED850C450D55754B8F6E986F48924B122'
+$intlLaaHash = '80F9E0D9C0E4925D63F25FE07382A2AAC508E804E0C96F9051459B2103CCD27A'
+$jpLaaTest = $fingerprint.SHA256 -eq $jpLaaHash
+$intlLaaTest = $fingerprint.SHA256 -eq $intlLaaHash
+$laaTest = $jpLaaTest -or $intlLaaTest
 $baseImage = 'D3415027499D15589A33FEF4ACDE90B940D17FD6D47A5B617D791CC361E5AAF8'
+$intlImage = '04E4DB72629EAA786FDD182AC224F4FD6D68806F5F4FE5C1FB5F756DC4DA11D7'
 if ($laaTest -ne [bool]$ExpandedAddressSpace) {
-    throw 'Choose the separate LAA-enabled JP copy only with Expanded address space enabled.'
+    throw 'Choose the separate LAA-enabled game copy only with Expanded address space enabled.'
 }
-if ($laaTest -and (![Environment]::Is64BitOperatingSystem -or !$backgroundStage -or $sourceManifest.GameFiles.'gta-vc.exe' -ne $baseImage)) {
-    throw 'LAA test is for frame-zero verification of JP retail movies only.'
+$isIntl = ($fingerprint.Target -eq 'INTL 1.0 reference image') -or $intlLaaTest
+$movieBaseImage = if ($isIntl) { $intlImage } else { $baseImage }
+if ($laaTest -and (![Environment]::Is64BitOperatingSystem -or !$backgroundStage -or $sourceManifest.GameFiles.'gta-vc.exe' -ne $movieBaseImage)) {
+    throw 'LAA test is for frame-zero verification of matching retail movies only.'
 }
-if (!$laaTest -and $fingerprint.Target -ne 'JP Capcom 2004 reference image') {
+if (!$laaTest -and $fingerprint.Target -ne 'JP Capcom 2004 reference image' -and !$isIntl) {
     throw "Unsupported executable: $game ($($fingerprint.SHA256))"
+}
+$gameVersionLabel = if ($isIntl) { 'INTL 1.0' } else { 'JP 2004' }
+$expectedGameId = if ($isIntl) { 3 } else { 2 }
+$expectedTimestamp = if ($isIntl) { 0x504D6947 } else { 0x40758BC6 }
+if ($sourceRun -and $sourceManifest.GameFiles.'gta-vc.exe') {
+    $sourceIsIntl = $sourceManifest.GameFiles.'gta-vc.exe' -in $intlImage, $intlLaaHash
+    if ($sourceIsIntl -ne $isIntl) {
+        throw "Version mismatch: the recording belongs to $(if ($sourceIsIntl) { 'INTL 1.0' } else { 'JP 2004' }), but the selected game folder is $gameVersionLabel."
+    }
 }
 $gameRoot = Split-Path -LiteralPath $game
 $gameFiles = [ordered]@{}
@@ -451,9 +483,26 @@ if ($sourcePluginDifferences.Count) {
 
 $userSettings = [ordered]@{}
 $settingsChanged = @()
-$settingsRoot = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'GTA Vice City User Files'
+$localUserFiles = (Test-Path -LiteralPath (Join-Path $gameRoot 'dinput8.dll') -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $gameRoot 'zz_VC-LocalUserFiles.asi') -PathType Leaf)
+$documentsSettingsRoot = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'GTA Vice City User Files'
+$gameSettingsRoot = if ($localUserFiles) { Join-Path $gameRoot 'userfiles' } else { $documentsSettingsRoot }
+$settingsLocation = if ($localUserFiles) { $gameSettingsRoot } else { 'Documents\GTA Vice City User Files' }
+$setFilePath = Join-Path $gameSettingsRoot 'gta_vc.set'
+if (Test-Path -LiteralPath $setFilePath -PathType Leaf) {
+    $setBytes = [IO.File]::ReadAllBytes($setFilePath)
+    if ($setBytes.Length -ge 1700) {
+        $langByte = [int]$setBytes[$setBytes.Length - 4]
+        if ($isIntl -and $langByte -eq 5) {
+            throw "Blocked launch: '$setFilePath' contains JP 2004 settings (language byte 5), which is incompatible with INTL 1.0. Replace or move gta_vc.set in $settingsLocation before launching INTL."
+        }
+        if (!$isIntl -and $langByte -ge 0 -and $langByte -le 4) {
+            throw "Blocked launch: '$setFilePath' contains INTL 1.0 settings (language byte $langByte), which is incompatible with JP 2004. Replace or move gta_vc.set in $settingsLocation before launching JP."
+        }
+    }
+}
 foreach ($name in 'gta_vc.set', 'SpeedrunSilentPatchVC.WindowedMode.ini') {
-    $path = Join-Path $settingsRoot $name
+    $path = if ($name -eq 'gta_vc.set') { $setFilePath } else { Join-Path $documentsSettingsRoot $name }
     if (Test-Path -LiteralPath $path -PathType Leaf) {
         $userSettings[$name] = (Get-FileHash -LiteralPath $path).Hash
     }
@@ -466,7 +515,7 @@ $bindingProfile=$null
 if($RecordedActions -or $RecordMovie -or $openingRetake){
     . "$PSScriptRoot\binding-profile.ps1"
     try {
-        $bindingProfile=Get-BindingProfile (Join-Path $settingsRoot 'gta_vc.set')
+        $bindingProfile=Get-BindingProfile $setFilePath
         if($bindingProfile.Settings -ne $userSettings['gta_vc.set']){throw 'Settings changed during launch'}
     }catch{if($RecordedActions){throw};$bindingProfile=$null}
 }
@@ -497,8 +546,14 @@ if ($settingsChanged.Count -and !$RecordedActions) {
 # Each run keeps its own launcher log and snapshots in the ignored build tree.
 $recordingsRoot = Join-Path $PSScriptRoot 'build\build'
 $null = [IO.Directory]::CreateDirectory($recordingsRoot)
-$runDirectory = Join-Path $recordingsRoot ('jp-' + [guid]::NewGuid().ToString('N'))
+$runPrefix = if ($isIntl) { 'intl' } else { 'jp' }
+$runStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$runShortId = [guid]::NewGuid().ToString('N').Substring(0, 8)
+$runDirectory = Join-Path $recordingsRoot "$runPrefix-$runStamp-$runShortId"
 $null = New-Item -ItemType Directory -Path $runDirectory
+if ($RecordingName -and $RecordingName.Trim()) {
+    [IO.File]::WriteAllText((Join-Path $runDirectory 'movie.name.txt'), $RecordingName.Trim() + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+}
 $launcherName = 'GTAVC-Savestates.exe'
 foreach ($name in $launcherName, 'savestate.dll') {
     Copy-Item -LiteralPath (Join-Path $SavestateDirectory $name) -Destination $runDirectory
@@ -541,6 +596,9 @@ Set-Content -LiteralPath $stagedProviderIni -Value $launcherConfig -Encoding Asc
 
 $manifest = [ordered]@{
     Game = $game
+    GameVersion = $gameVersionLabel
+    GameTimestamp = ('{0:X8}' -f $expectedTimestamp)
+    RecordingName = $(if ($RecordingName) { $RecordingName.Trim() } else { '' })
     CheckpointRng = $CheckpointRng.IsPresent
     GameFiles = $gameFiles
     UserSettings = $userSettings
@@ -578,6 +636,7 @@ if ($customGameWindow) {
     if ($positionGameWindow) { $manifest.GameWindowPosition = @{ X = $GameWindowX; Y = $GameWindowY } }
 }
 if ($pluginFiles.Count) { $manifest.PluginFiles = $pluginFiles }
+if ($localUserFiles) { $manifest.LocalUserFiles = $true }
 if ($sourcePluginDifferences.Count) { $manifest.SourcePluginDifferences = $sourcePluginDifferences }
 if ($PreciseMouse) { $manifest.PreciseMouse = $true }
 if ($RetailReplayTest) {
@@ -633,7 +692,7 @@ if ($FreshTest) {
 }
 $priorClockAssets = if ($sourceRun) { $sourceManifest.MissionAudioClockAssets }
 if ($MissionAudioClock -or $priorClockAssets) {
-    $retailClips = Get-JpMissionAudioFiles $game
+    $retailClips = Get-JpMissionAudioFiles $game $isIntl
     $clockAssets = [ordered]@{}
     $clipNames = [ordered]@{}
     if ($priorClockAssets) {
@@ -704,13 +763,13 @@ if ($sourceRun) {
             if ($AllowPluginChanges -and $category -eq 'GameFiles' -and $entry.Key -in $patchDifferences) { continue }
             if ($laaTest -and $category -eq 'GameFiles' -and $entry.Key -eq 'gta-vc.exe' -and $entry.Value -eq $fingerprint.SHA256) {
                 $manifest.ExperimentalLargeAddressAware = $true
-                $manifest.OriginalMovieImage = $baseImage
+                $manifest.OriginalMovieImage = $movieBaseImage
                 continue
             }
             $sourceProperty = $sourceManifest.$category.PSObject.Properties[$entry.Key]
             if ($category -eq 'SavestateFiles' -and $entry.Key -eq 'savestate.dll' -and $sourceProperty -and
                 $sourceProperty.Value -ne $entry.Value -and
-                (($VirtualizedLoader -and $entry.Value -eq $virtualHash) -or (($FallbackLoader -and $sourceProperty.Value -eq $virtualHash) -or (($VirtualizedLoader -or $FallbackLoader) -and $sourceProperty.Value -eq 'F9599EE10B9F905BCF9774DC983B8E48D0F9B5F7AE80EDD87B2EF67C3B02CFF1')))) {
+                (($VirtualizedLoader -and $entry.Value -in $knownVirtualHashes) -or (($FallbackLoader -and $sourceProperty.Value -in $knownVirtualHashes) -or (($VirtualizedLoader -or $FallbackLoader) -and $sourceProperty.Value -eq 'F9599EE10B9F905BCF9774DC983B8E48D0F9B5F7AE80EDD87B2EF67C3B02CFF1')))) {
                 $manifest.SourceLoaderSHA256 = $sourceProperty.Value
                 if (!$ResultJson) { Write-Warning 'Using a different checkpoint loader. Verify the replay.' }
                 continue
@@ -801,7 +860,7 @@ if ($sourceRun) {
             $roots = @($recordingsRoot, (Split-Path -Parent $sourceRun)) | Select-Object -Unique
             $logs = foreach ($root in $roots) {
                 if (!$root) { continue }
-                foreach ($dir in Get-ChildItem -LiteralPath $root -Directory -Filter 'jp-*' -ErrorAction SilentlyContinue) {
+                foreach ($dir in Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(?:jp|intl)-' }) {
                     if ($dir.FullName -eq $runDirectory -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
                     $info = Join-Path $dir.FullName 'manifest.json'
                     if (Select-String -LiteralPath $info -Pattern ('"MovieSHA256"\s*:\s*"'+$manifest.MovieSHA256+'"') -Quiet -ErrorAction SilentlyContinue) {
@@ -967,7 +1026,7 @@ if ($RecordMovie -or $replayMovie -or $openingRetake) {
         [IO.File]::WriteAllText($configurationPath, ($configuration | ConvertTo-Json -Compress -Depth 4), $encoding)
     }
     $configurationHash = (Get-FileHash -LiteralPath $configurationPath).Hash
-    $movieImage = if ($laaTest) { $baseImage } else { $fingerprint.SHA256 }
+    $movieImage = if ($laaTest) { $movieBaseImage } else { $fingerprint.SHA256 }
     $settings = 'VCTASJP1 {0} {1}' -f $movieImage, $configurationHash
     Set-Content -LiteralPath (Join-Path $runDirectory 'movie-settings.v1') -Value $settings -Encoding Ascii
     $manifest.MovieConfigurationSHA256 = $configurationHash
@@ -1018,8 +1077,8 @@ if ($PreviewWithoutFade) {
     $manifest.PreviewWithoutFade = $true
     Set-Content -LiteralPath (Join-Path $runDirectory 'preview-without-fade.v1') -Value 'VCTASJP-PREVIEW-FADE1' -Encoding Ascii
 }
-if ($VirtualizedLoader -and $manifest.SavestateFiles['savestate.dll'] -ne $virtualHash) { throw 'Staged virtual loader hash mismatch.' }
-if ($FallbackLoader -and $manifest.SavestateFiles['savestate.dll'] -eq $virtualHash) { throw 'Select the original provider folder in Settings for fallback mode.' }
+if ($VirtualizedLoader -and $manifest.SavestateFiles['savestate.dll'] -notin $knownVirtualHashes) { throw 'Staged virtual loader hash mismatch.' }
+if ($FallbackLoader -and $manifest.SavestateFiles['savestate.dll'] -in $knownVirtualHashes) { throw 'Select the original provider folder in Settings for fallback mode.' }
 if ($DiskCheckpointLoads -or $ReuseCheckpointGraphics) {
     # Keep the provider fingerprint tied to the original configuration. The
     # disk loader checks the arena base and used size, not the old reservation.
@@ -1044,8 +1103,8 @@ if ($DiskCheckpointLoads -or $ReuseCheckpointGraphics) {
                     if ($stream.Read($header, 0, $header.Length) -ne $header.Length -or
                         [BitConverter]::ToUInt32($header, 0) -ne 0x33535353 -or
                         [BitConverter]::ToUInt32($header, 4) -notin 4, 5 -or
-                        [BitConverter]::ToUInt32($header, 8) -ne 2 -or
-                        [BitConverter]::ToUInt32($header, 12) -ne 0x40758BC6) {
+                        [BitConverter]::ToUInt32($header, 8) -ne $expectedGameId -or
+                        [BitConverter]::ToUInt32($header, 12) -ne $expectedTimestamp) {
                         $knownLayout = $false
                         break
                     }
@@ -1172,7 +1231,7 @@ if (!$PrepareOnly) {
                 $controlReady = if ($openingRetake) {
                     Select-String -LiteralPath $controller.ControlLog -Pattern '^Control attached at the frozen opening\.' -Quiet
                 } else {
-                    [bool](@(Get-Content -LiteralPath $controller.ControlLog -TotalCount 2) -like $readyMessage)
+                    [bool](@(Get-Content -LiteralPath $controller.ControlLog -TotalCount 6) -like $readyMessage)
                 }
                 if ($controlReady -or !(Get-Process -Id $controller.ControllerId -ErrorAction SilentlyContinue)) { break }
                 Start-Sleep -Milliseconds 100

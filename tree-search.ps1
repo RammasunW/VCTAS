@@ -18,7 +18,7 @@ $target=[int][Math]::Min([long]$frames,[long]($hi+10))
 if($model -lt 130 -or $model -gt 236 -or $start -lt 2 -or $end -lt $start -or $end -ge $hi -or $lo -lt $start -or $lo -gt $hi -or $hi -gt $target -or $target -gt 99999 -or $target-$origin -gt 1000 -or ($q.toward -and $hi+10 -gt $target)){throw 'Invalid search bounds'}
 if(Get-Process gta-vc -ErrorAction SilentlyContinue){throw 'Close Vice City before searching'}
 $provider=Join-Path $PSScriptRoot 'build\vehicle-lab\savestate.dll'
-if((Get-FileHash -LiteralPath $provider).Hash -ne '9B8C054EFF727C81B9D6F9CC284A85395D8A8B322B6C9576F2608E6EAEC375C7'){throw 'Background loader changed'}
+if((Get-FileHash -LiteralPath $provider).Hash -notin '8B82D76E2B4C2F718DCC61C170973D9CE23CBAE293383812A4ADE777C99255A4','9B8C054EFF727C81B9D6F9CC284A85395D8A8B322B6C9576F2608E6EAEC375C7'){throw 'Background loader changed'}
 function StageVehicle($candidate){
  $r=.\launch-jp.ps1 -PrepareOnly -GameDirectory $q.game -SavestateDirectory $q.provider -TrafficMonitor -FromRun $src -Movie $name -FromFrameZero -Retake -MissionAudioClock -BatchFrames 1000 -PreviewFrame $target -AllowUserSettingsChange:([bool]$q.settings) -VirtualizedLoader -DiskCheckpointLoads -PreviewWithoutFade:([bool]$q.fade)
  $p=$r.RunDirectory

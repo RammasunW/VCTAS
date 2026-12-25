@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <vector>
 #include <array>
+#include "game_layout.h"
 
 namespace aim {
 struct V {
@@ -41,11 +42,11 @@ struct View {
         auto gain=[&](DWORD instruction,float& value){
             WORD op=0;DWORD source=0;
             return read(instruction,op)&&op==0x05d9&&read(instruction+2,source)&&
-                (source==0x94abd8||source==0xa0a974)&&read(source,value)&&value>0&&value<0.1f;
+                (source==vc::A(0x94abd8)||source==vc::A(0xa0a974))&&read(source,value)&&value>0&&value<0.1f;
         };
-        if(follow())return gain(0x47c484,sx)&&gain(0x47c494,sy);
-        if(mode==8)return gain(0x47a855,sx)&&gain(0x47a862,sy);
-        return gain(mode==7?0x479aba:0x47b3bc,sx)&&gain(mode==7?0x479ac7:0x47b3ca,sy);
+        if(follow())return gain(vc::A(0x47c484),sx)&&gain(vc::A(0x47c494),sy);
+        if(mode==8)return gain(vc::A(0x47a855),sx)&&gain(vc::A(0x47a862),sy);
+        return gain(vc::A(mode==7?0x479aba:0x47b3bc),sx)&&gain(vc::A(mode==7?0x479ac7:0x47b3ca),sy);
     }
     // JP 46FC91: the third-person firing ray is offset from the view
     // direction. The camera also orbits the ped as the mouse moves.
@@ -261,19 +262,19 @@ struct Scene {
         BYTE active=0,playerIndex=0;
         DWORD pool=0,header[3]{},player=0,plugin=0;
         BYTE flags[140]{};
-        if(!read(0x7e1706,active)||active>2||!read(0x97c2b4,pool)||!read(pool,header)||
-           header[2]!=140||!read(header[1],flags)||!read(0xa0db0b,playerIndex)||playerIndex>1||
-           !read(0x947d30+playerIndex*368,player)||!player||!read(0x7870bc,plugin)||plugin<16||plugin>2048)return false;
-        const DWORD c=0x7e1818+460*active;
+        if(!read(vc::A(0x7e1706),active)||active>2||!read(vc::A(0x97c2b4),pool)||!read(pool,header)||
+           header[2]!=140||!read(header[1],flags)||!read(vc::A(0xa0db0b),playerIndex)||playerIndex>1||
+           !read(vc::A(0x947d30)+playerIndex*368,player)||!player||!read(vc::A(0x7870bc),plugin)||plugin<16||plugin>2048)return false;
+        const DWORD c=vc::A(0x7e1818)+460*active;
         auto& v=cam;
         if(!read(c+12,v.mode)||!read(c+180,v.zoom)||!(v.zoom>=1&&v.zoom<175)||
            !read(c+172,v.pitch)||!read(c+188,v.yaw)||!read(c+360,v.front)||!read(c+372,v.eye)||
-           !v.eye.valid()||!(std::abs(v.front.length()-1)<0.02f)||!read(0x7e1eb0,v.mat))return false;
+           !v.eye.valid()||!(std::abs(v.front.length()-1)<0.02f)||!read(vc::A(0x7e1eb0),v.mat))return false;
         BYTE mouse=0;DWORD tracked=0;
         if(!v.gains(read) || (v.follow() && (
-           !read(0xa0db5c,mouse)||!mouse||!read(c+0x1b0,tracked)||tracked!=player||
+           !read(vc::A(0xa0db5c),mouse)||!mouse||!read(c+0x1b0,tracked)||tracked!=player||
            !read(c+0x120,v.pivot)||!v.pivot.valid()||
-           !read(0xa0a92c,v.crossX)||!read(0xa0a934,v.crossY)||!read(0x94ad40,v.aspect)||
+           !read(vc::A(0xa0a92c),v.crossX)||!read(vc::A(0xa0a934),v.crossY)||!read(vc::A(0x94ad40),v.aspect)||
            !(v.crossX>0&&v.crossX<1&&v.crossY>0&&v.crossY<1&&v.aspect>.4f&&v.aspect<5))))
             v.sx=v.sy=0;
         v.clippedDistance=0;
@@ -282,7 +283,7 @@ struct Scene {
             if(d>0 && d<1.7f+2*std::cos(v.pitch)-.03f)v.clippedDistance=d;
         }
         step=0;
-        if(!read(0x97242c,step))step=0;
+        if(!read(vc::A(0x97242c),step))step=0;
         const V playerMove=displacement(read,player,step);
         for(int i=0;i<140;i++){
             const DWORD p=header[0]+i*0x6d8;

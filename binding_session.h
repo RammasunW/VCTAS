@@ -8,16 +8,16 @@ struct BindingSession {
     Table read() const {
         Table now{}; SIZE_T n=0;
         if(!ReadProcessMemory(reader,reinterpret_cast<void*>(address),now.data(),now.size(),&n)||n!=now.size())
-            throw std::runtime_error("Cannot read JP controls");
+            throw std::runtime_error("Cannot read VC controls");
         return now;
     }
     void capture(const std::filesystem::path& dir){
         if(!enabled||address)return;
         std::ifstream f(dir/L"local-controls.bin",std::ios::binary);
         if(!f.read(reinterpret_cast<char*>(local.data()),local.size())||f.peek()!=EOF)throw std::runtime_error("Invalid local controls");
-        // JP 0x40758bc6 only. Require all 176 live slots to match the local profile.
-        address=0x009B2924;
-        if(read()!=local){address=0;throw std::runtime_error("JP controls differ from local settings before restore");}
+        // JP 0x40758bc6 -> 0x009B2924, INTL 0x504d6947 -> 0x009B5914. Require all 176 live slots to match the local profile.
+        address=vc::ControlsTable();
+        if(read()!=local){address=0;throw std::runtime_error("VC controls differ from local settings before restore");}
         observe("before");
     }
     void handoff(jp::Report& report){

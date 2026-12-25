@@ -15,7 +15,9 @@ internal sealed partial class RecordingLauncher
         var take=selected;
         if(launching || take==null || !take.CanRetake)return;
         if(installs.MissingFile(L,OptionalPatches)!=null && !ConfigureInstalls(true))return;
-        var ide=Path.Combine(installs.GameDirectory,@"data\default.ide");
+        string gameDir=installs.GameDirectoryFor(take.IsIntl);
+        if(String.IsNullOrWhiteSpace(gameDir)){ShowProblem(L("Set the matching game folder in Setup.","请在“设置”中指定对应的游戏文件夹。"));return;}
+        var ide=Path.Combine(gameDir,@"data\default.ide");
         if(!File.Exists(ide)){ShowProblem(ide);return;}
         using(var d=new Form{Text=L("Find a traffic vehicle","搜索交通载具"),BackColor=Background,ForeColor=Ink,Font=Font,
             StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(560,504),FormBorderStyle=FormBorderStyle.FixedDialog,
@@ -79,7 +81,7 @@ internal sealed partial class RecordingLauncher
                         "输入结束帧须早于刷车结束帧。搜索总长不超过 1000 帧，判断方向需额外 10 帧。");return;
                 }
                 string item=models.Text;
-                var job=new {budget=new[]{25,100,500,2000}[intensity.SelectedIndex],depth=levels.SelectedIndex+1,movie=take.MoviePath,game=installs.GameDirectory,provider=installs.SavestateDirectory,
+                var job=new {budget=new[]{25,100,500,2000}[intensity.SelectedIndex],depth=levels.SelectedIndex+1,movie=take.MoviePath,game=gameDir,provider=installs.SavestateDirectory,
                     model=Int32.Parse(item.Split('#')[1]),start=first,end=last,lo=from,hi=to,car=car.Checked,toward=toward.Checked,
                     settings=allowSettings.Checked,fade=hideFade.Checked};
                 string script=Path.GetFullPath(Path.Combine(build,"..","tree-search.ps1"));

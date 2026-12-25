@@ -1020,6 +1020,20 @@ int wmain(int argc, wchar_t** argv) {
                                   "No visible GTA: Vice City window for that process.\n", stderr);
         return 2;
     }
+    if (HANDLE gameProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, FALSE, search.pid)) {
+        const auto detected = vc::DetectFromProcess(gameProcess);
+        CloseHandle(gameProcess);
+        if (!vc::IsSupported(detected)) {
+            std::fputs("Unsupported GTA: Vice City executable version.\n", stderr);
+            return 2;
+        }
+        vc::activeVersion = detected;
+        std::printf("Detected game version: %s (timestamp %08lX)\n", vc::VersionLabel(), vc::Timestamp());
+        std::fflush(stdout);
+    } else {
+        std::fprintf(stderr, "Could not inspect game process version (Windows error %lu).\n", GetLastError());
+        return 2;
+    }
     wchar_t name[64];
     jp::MappingName(name, search.pid);
     wchar_t controllerName[80];

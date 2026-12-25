@@ -1086,7 +1086,7 @@ bool ReadCheckpointAssetWords(std::ifstream& file, std::uint64_t gpuOffset, std:
         return false;
 
     const auto readGlobal = [&](DWORD address, void* dest, size_t count) {
-        file.seekg(136 + address - 0x680000, std::ios::beg);
+        file.seekg(136 + address - vc::DataBegin(), std::ios::beg);
         const bool ok = static_cast<bool>(file.read(static_cast<char*>(dest), count));
         if (!ok)
             file.clear();
@@ -1121,8 +1121,8 @@ bool ReadCheckpointAssetWords(std::ifstream& file, std::uint64_t gpuOffset, std:
     // checks below keep a wrong record from being followed.
     for (DWORD id = 0; id < 400; ++id) {
         DWORD model, clumpPointer, clump[3];
-        if (!readGlobal(jp::modelInfoTable + id * 4, &model, sizeof model) ||
-            model < 0x680000 || model > 0xA0E000 - 8 ||
+        if (!readGlobal(vc::A(jp::modelInfoTable) + id * 4, &model, sizeof model) ||
+            model < vc::DataBegin() || model > vc::DataEnd() - 8 ||
             !readGlobal(model + 0x28, &clumpPointer, sizeof clumpPointer) ||
             clumpPointer < 0x30000000 ||
             !readArena(clumpPointer, reinterpret_cast<BYTE*>(clump), sizeof clump) || (clump[0] & 255) != 2)
@@ -1157,8 +1157,8 @@ bool ReadCheckpointAssetWords(std::ifstream& file, std::uint64_t gpuOffset, std:
     // inline bounds and the sphere/box arrays from the snapshot like vertex data.
     for (DWORD id = 0; id < 400; ++id) {
         DWORD model;
-        if (!readGlobal(jp::modelInfoTable + id * 4, &model, sizeof model) ||
-            model < 0x680000 || model > 0xA0E000 - 0x48)
+        if (!readGlobal(vc::A(jp::modelInfoTable) + id * 4, &model, sizeof model) ||
+            model < vc::DataBegin() || model > vc::DataEnd() - 0x48)
             continue;
         for (const DWORD field : {0x1Cu, 0x40u}) {  // m_pColModel, CPedModelInfo::m_pHitColModel
             DWORD colModel;
@@ -1266,7 +1266,7 @@ bool ReadCheckpointAssetWords(std::ifstream& file, std::uint64_t gpuOffset, std:
     if (haveModelTable) {
         for (const DWORD model : modelTable) {
             DWORD info[11];
-            if (model >= 0x680000 && model <= 0xA0E000 - sizeof info &&
+            if (model >= vc::DataBegin() && model <= vc::DataEnd() - sizeof info &&
                 readGlobal(model, info, sizeof info) && (info[0] == 0x6953E4 || model == modelTable[0]))
                 scanSkinClump(info[10]);
         }
@@ -1312,7 +1312,7 @@ bool ReadCheckpointAssetWords(std::ifstream& file, std::uint64_t gpuOffset, std:
     for (size_t id = 0; id < std::size(modelTable); ++id) {
         const DWORD model = modelTable[id];
         DWORD col = 0, header[19];
-        if (model < 0x680000 || model > 0xA0E000 - 0x20 ||
+        if (model < vc::DataBegin() || model > vc::DataEnd() - 0x20 ||
             !readGlobal(model + 0x1c, &col, sizeof col) ||
             !readArena(col, reinterpret_cast<BYTE*>(header), sizeof header))
             continue;
@@ -1352,7 +1352,7 @@ bool ReadCheckpointAssetWords(std::ifstream& file, std::uint64_t gpuOffset, std:
     for (size_t id = 0; id < std::size(modelTable); ++id) {
         const DWORD model = modelTable[id];
         DWORD info[17];
-        if (model < 0x680000 || model > 0xA0E000 - sizeof info ||
+        if (model < vc::DataBegin() || model > vc::DataEnd() - sizeof info ||
             !readGlobal(model, info, sizeof info))
             continue;
         // JP simple and time model records contain an array of atomic pointers.
@@ -1400,7 +1400,7 @@ bool ReadCheckpointAssetWords(std::ifstream& file, std::uint64_t gpuOffset, std:
     for (const DWORD poolGlobal : jp::entityPoolGlobals) {
         constexpr DWORD stride = 0x64;
         DWORD staticPoolAddress, staticPool[3];
-        if (!readGlobal(poolGlobal, &staticPoolAddress, sizeof staticPoolAddress) ||
+        if (!readGlobal(vc::A(poolGlobal), &staticPoolAddress, sizeof staticPoolAddress) ||
             !readArena(staticPoolAddress, reinterpret_cast<BYTE*>(staticPool), sizeof staticPool) ||
             !staticPool[2] || staticPool[2] > 20000)
             continue;
@@ -1481,7 +1481,7 @@ bool ReadCheckpointArena(std::ifstream& file, const std::array<DWORD, 34>& heade
         return true;
     };
     const auto readPool = [&](DWORD global, auto& flags) {
-        file.seekg(sizeof header + global - header[6], std::ios::beg);
+        file.seekg(sizeof header + vc::A(global) - header[6], std::ios::beg);
         if (!file.read(reinterpret_cast<char*>(&flags.pool), sizeof flags.pool))
             return false;
         DWORD pool[3];
@@ -1543,7 +1543,7 @@ bool ReadCheckpointArena(std::ifstream& file, const std::array<DWORD, 34>& heade
             for (DWORD global : jp::entityPoolGlobals) {
                 DWORD poolPtr = 0;
                 file.clear();
-                file.seekg(sizeof header + global - header[6], std::ios::beg);
+                file.seekg(sizeof header + vc::A(global) - header[6], std::ios::beg);
                 if (!file.read(reinterpret_cast<char*>(&poolPtr), sizeof poolPtr))
                     continue;
                 DWORD pool[3];
@@ -1633,18 +1633,23 @@ bool ReadCheckpointTables(const std::filesystem::path& slot, const std::filesyst
     // The documented SSS3 v5 JP layout starts its raw global image at byte 136.
     std::ifstream file(slot, std::ios::binary);
     std::array<DWORD, 34> header{};
+    const DWORD dataBegin = vc::DataBegin(), dataEnd = vc::DataEnd();
     if (!file.read(reinterpret_cast<char*>(header.data()), sizeof header) ||
-        header[0] != 0x33535353 || header[1] != 5 || header[2] != 2 || header[3] != jp::timestamp ||
-        header[6] != 0x680000 || header[7] != 0xA0E000 || header[26] != 1)
+        header[0] != 0x33535353 || header[1] != 5 || header[2] != vc::SavestateGameId() ||
+        header[3] != vc::Timestamp() || header[6] != dataBegin || header[7] != dataEnd || header[26] != 1)
         return false;
     auto& links = restore.pathConnections;
-    static_assert(jp::pathConnections + sizeof links <= 0xA0E000);
-    file.seekg(sizeof header + jp::pathConnections - header[6], std::ios::beg);
+    const DWORD pathLinksAddr = vc::A(jp::pathConnections);
+    if (pathLinksAddr + sizeof links > dataEnd)
+        return false;
+    file.seekg(sizeof header + pathLinksAddr - header[6], std::ios::beg);
     if (!file.read(reinterpret_cast<char*>(links.data()), sizeof links))
         return false;
     std::array<std::array<DWORD, jp::streamingInfoStride / sizeof(DWORD)>, jp::streamingInfoCount> streaming{};
-    static_assert(jp::streamingInfoBase + sizeof streaming <= 0xA0E000);
-    file.seekg(sizeof header + jp::streamingInfoBase - header[6], std::ios::beg);
+    const DWORD streamingAddr = vc::A(jp::streamingInfoBase);
+    if (streamingAddr + sizeof streaming > dataEnd)
+        return false;
+    file.seekg(sizeof header + streamingAddr - header[6], std::ios::beg);
     if (!file.read(reinterpret_cast<char*>(streaming.data()), sizeof streaming))
         return false;
     for (unsigned i = 0; i < streaming.size(); ++i)
@@ -1658,8 +1663,8 @@ bool ReadCheckpointTables(const std::filesystem::path& slot, const std::filesyst
         std::array<std::array<DWORD, jp::streamingInfoStride / sizeof(DWORD)>, jp::streamingInfoCount> startStreaming{};
         if (start.read(reinterpret_cast<char*>(startHeader.data()), sizeof startHeader) &&
             startHeader[0] == 0x33535353 && startHeader[1] == 5 &&
-            startHeader[6] == 0x680000 && startHeader[7] == 0xA0E000) {
-            start.seekg(sizeof startHeader + jp::streamingInfoBase - startHeader[6], std::ios::beg);
+            startHeader[6] == dataBegin && startHeader[7] == dataEnd) {
+            start.seekg(sizeof startHeader + streamingAddr - startHeader[6], std::ios::beg);
             if (start.read(reinterpret_cast<char*>(startStreaming.data()), sizeof startStreaming)) {
                 unsigned repaired = 0;
                 for (unsigned i = 0; i < streaming.size(); ++i) {
@@ -1687,17 +1692,21 @@ bool ReadCheckpointTables(const std::filesystem::path& slot, const std::filesyst
         }
     }
     std::array<std::array<WORD, jp::pathNodeStride / sizeof(WORD)>, jp::pathNodeCount> nodes{};
-    static_assert(jp::pathNodeTable + sizeof nodes <= 0xA0E000);
-    file.seekg(sizeof header + jp::pathNodeTable - header[6], std::ios::beg);
+    const DWORD pathNodesAddr = vc::A(jp::pathNodeTable);
+    if (pathNodesAddr + sizeof nodes > dataEnd)
+        return false;
+    file.seekg(sizeof header + pathNodesAddr - header[6], std::ios::beg);
     if (!file.read(reinterpret_cast<char*>(nodes.data()), sizeof nodes))
         return false;
     for (unsigned i = 0; i < nodes.size(); ++i)
         restore.pathNodeFirstLinks[i] = nodes[i][jp::pathNodeFirstLinkOffset / sizeof(WORD)];
     auto& transmission = restore.transmissionWords;
-    static_assert(jp::transmissionArrayBase + (jp::transmissionArrayCount - 1) * jp::transmissionArrayStride +
-                      jp::transmissionStaticWordCount * sizeof(DWORD) <= 0xA0E000);
+    const DWORD transmissionAddr = vc::A(jp::transmissionArrayBase);
+    if (transmissionAddr + (jp::transmissionArrayCount - 1) * jp::transmissionArrayStride +
+        jp::transmissionStaticWordCount * sizeof(DWORD) > dataEnd)
+        return false;
     for (unsigned v = 0; v < transmission.size(); ++v) {
-        file.seekg(sizeof header + jp::transmissionArrayBase + v * jp::transmissionArrayStride - header[6],
+        file.seekg(sizeof header + transmissionAddr + v * jp::transmissionArrayStride - header[6],
                    std::ios::beg);
         if (!file.read(reinterpret_cast<char*>(transmission[v].data()), sizeof transmission[v]))
             return false;
@@ -1709,11 +1718,11 @@ bool ReadCheckpointTables(const std::filesystem::path& slot, const std::filesyst
         std::array<DWORD, 34> startHeader{};
         if (start.read(reinterpret_cast<char*>(startHeader.data()), sizeof startHeader) &&
             startHeader[0] == 0x33535353 && startHeader[1] == 5 &&
-            startHeader[6] == 0x680000 && startHeader[7] == 0xA0E000) {
+            startHeader[6] == dataBegin && startHeader[7] == dataEnd) {
             unsigned repaired = 0;
             for (unsigned v = 0; v < transmission.size(); ++v) {
                 std::array<DWORD, jp::transmissionStaticWordCount> donor{};
-                start.seekg(sizeof startHeader + jp::transmissionArrayBase + v * jp::transmissionArrayStride -
+                start.seekg(sizeof startHeader + transmissionAddr + v * jp::transmissionArrayStride -
                                 startHeader[6], std::ios::beg);
                 if (!start.read(reinterpret_cast<char*>(donor.data()), sizeof donor))
                     break;

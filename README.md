@@ -1,13 +1,24 @@
-# Vice City TAS · Windows v0.1.0-rc.3.2
+# Vice City TAS · Windows v0.1.0-rc.4
 
-Record and edit inputs against the original **Japanese Capcom 2004 PC executable**. Freeze, step, record at 30 Hz, branch from checkpoints and compare playback against the recorded input, gameplay and RNG data.
+Record and edit inputs against the original **Japanese Capcom 2004** and **International 1.0 (EN)** PC executables. Freeze, step, record at 30 Hz, branch from checkpoints and compare playback against the recorded input, gameplay and RNG data.
 
 [English guide](SHARING.md) · [简体中文](README.zh-CN.md) · [Known issues](docs/RELEASE-KNOWN-ISSUES.md) · [Standalone Road View](https://github.com/RammasunW/VCTAS/tree/codex/road-view)
 
 | Component | JP 2004 | INTL 1.0 |
 |---|---|---|
-| TAS launcher, recording, verification and aim assist | Yes | No |
+| TAS launcher, recording, verification, NoSSU opening and aim assist | Yes | Yes |
+| Optional 4 GB LAA background verification | Yes | Yes |
 | Standalone Road View | Yes | Yes |
+
+## RC4 · Dual JP + INTL support
+
+- **Both versions in one launcher.** Configure separate **JP game folder**, **INTL game folder**, **JP savestate provider folder**, **INTL savestate provider folder**, and default new-recording version in **Setup**. The library shows a **Game** column (`JP 2004` / `INTL 1.0`).
+- **Bidirectional `gta_vc.set` guard.** Warns and blocks launch when `gta_vc.set` does not match the executable version (reads the language byte from the end of the file to handle CRLF table-length variations).
+- **Optional local `userfiles` auto-detection.** When both `dinput8.dll` and `zz_VC-LocalUserFiles.asi` sit beside `gta-vc.exe`, VCTAS validates and hashes `<game>\userfiles\gta_vc.set` instead of `Documents\GTA Vice City User Files\gta_vc.set` (keeping `SpeedrunSilentPatchVC.WindowedMode.ini` under `Documents`). Falls back seamlessly to `Documents` otherwise.
+- **Cleaner naming & name prompt.** New run folders use `<jp|intl>-<yyyyMMdd-HHmmss>-<shortid>` (legacy `jp-<32hex>` folders remain supported), and **New recording** / **NoSSU opening** prompt for a recording name saved to `movie.name.txt` and `manifest.json`.
+- **INTL 1.0 NoSSU opening & 4 GB LAA.** Includes a verified INTL 1.0 opening clock reference (300/300 frames, `OpeningSkipFrame=17`) alongside the JP references, and supports `INTL 1.0` LAA (`prepare-laa.ps1`, SHA-256 `80F9E0D9...`) in background Verify mode.
+- **Mission marker countdown fix.** Fixed the inverted completion-flag check in `jp_mission_marker.h` (`dword(done) == 1`) affecting all 46 standard mission-start loops on both JP and INTL, and fixed an unwrapped `menuManager+0x7c` read in `InSaveMenu()`.
+- **`d3d8to9` note.** Left optional and untouched (long-replay divergence has been observed; use mainly as an OBS Game Capture workaround).
 
 ## Legacy timing recovery
 

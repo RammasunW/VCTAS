@@ -1,8 +1,19 @@
 $ErrorActionPreference = 'Stop'
 $settingsRoot = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'GTA Vice City User Files'
+$gameSettingsRoot = $settingsRoot
+$activeGameRoot = if ($gameRoot) {
+    $gameRoot
+} elseif ($folder -and (Test-Path -LiteralPath (Join-Path $folder 'manifest.json') -PathType Leaf)) {
+    Split-Path -Parent (Get-Content -Raw -LiteralPath (Join-Path $folder 'manifest.json') | ConvertFrom-Json).Game
+}
+if ($activeGameRoot -and
+    (Test-Path -LiteralPath (Join-Path $activeGameRoot 'dinput8.dll') -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $activeGameRoot 'zz_VC-LocalUserFiles.asi') -PathType Leaf)) {
+    $gameSettingsRoot = Join-Path $activeGameRoot 'userfiles'
+}
 $settings = @{}
 foreach ($name in 'gta_vc.set','SpeedrunSilentPatchVC.WindowedMode.ini') {
-    $path = Join-Path $settingsRoot $name
+    $path = Join-Path ($(if ($name -eq 'gta_vc.set') { $gameSettingsRoot } else { $settingsRoot })) $name
     if ([IO.File]::Exists($path)) { $settings[$path] = [IO.File]::ReadAllBytes($path) }
 }
 Add-Type @"

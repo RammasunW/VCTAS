@@ -15,12 +15,17 @@ function Get-ImageDigest([byte[]]$Bytes) {
     try { return [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-', '') }
     finally { $sha.Dispose() }
 }
-if ((Get-ImageDigest $image) -ne 'D3415027499D15589A33FEF4ACDE90B940D17FD6D47A5B617D791CC361E5AAF8') {
-    throw 'Expected the original JP 2004 executable.'
+$jpBase = 'D3415027499D15589A33FEF4ACDE90B940D17FD6D47A5B617D791CC361E5AAF8'
+$jpLaa  = '969114CCD4BF08D23E1D45608F4AA12ED850C450D55754B8F6E986F48924B122'
+$intlBase = '04E4DB72629EAA786FDD182AC224F4FD6D68806F5F4FE5C1FB5F756DC4DA11D7'
+$intlLaa  = '80F9E0D9C0E4925D63F25FE07382A2AAC508E804E0C96F9051459B2103CCD27A'
+$sourceHash = Get-ImageDigest $image
+$expectedLaa = if ($sourceHash -eq $jpBase) { $jpLaa } elseif ($sourceHash -eq $intlBase) { $intlLaa } else {
+    throw 'Expected the original JP 2004 or INTL 1.0 executable.'
 }
 $flags = [BitConverter]::ToInt32($image, 60) + 22
 $image[$flags] = $image[$flags] -bor 0x20
-if ((Get-ImageDigest $image) -ne '969114CCD4BF08D23E1D45608F4AA12ED850C450D55754B8F6E986F48924B122') {
+if ((Get-ImageDigest $image) -ne $expectedLaa) {
     throw 'Unexpected expanded image.'
 }
 $file = [IO.File]::Open($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($destination),
