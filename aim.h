@@ -20,8 +20,8 @@ struct Target {
     int slot{},model{};
     V head{},root{},lead{};
     std::array<V,56> pose{}; std::array<bool,56> known{}; float range{},u{},v{},miss{};
-    int dx{},dy{};
-    bool inFront{},candidate{},solved{},limited{};
+    int dx{},dy{},flight{};
+    bool estimated{},inFront{},candidate{},solved{},limited{};
 };
 struct View {
     float mat[16]{};
@@ -86,6 +86,30 @@ struct View {
         t.miss=std::hypot(x,y);
         t.solved=true;
     }
+    // JP types 28/29: 5CC676 scales front by 16, 5C3C5D advances
+    // by velocity * 0.5 * timeStep. 4A3EAE updates bullets before World.
+    // Queue aim now, fire on the following World update. The first segment
+    // then sees the target after two World updates. No shooter inheritance.
+    void predict(Target& t,V targetMove,V playerMove,float step)const{
+        t.lead=targetMove-playerMove;
+        if(mode!=7)return;
+        t.flight=-1;
+        if(!(step>0 && step<=3))return;
+        const V start=eye-front*.4f+playerMove;
+        // 5C4626 sets expiry to gameMs + 1000. Bound work at extreme slow motion.
+        for(int n=1;n<=300 && (n-1)*step<=50.f;++n){
+            const V predicted=t.head+targetMove*float(n+1);
+            const float distance=(predicted-start).length()-.4f;
+            const float segment=8.f*step;
+            if(!(distance>0))return;
+            if(distance>segment*n)continue;
+            // An approaching target can cross a segment boundary between checks.
+            if(distance<segment*(n-1))return;
+            t.lead=targetMove*float(n+1)-playerMove;
+            t.flight=n;
+            return;
+        }
+    }
     void project(Target& t)const{
         const V p=t.head;
         auto coord=[&](int i){return p.x*mat[i]+p.y*mat[i+4]+p.z*mat[i+8]+mat[i+12];};
@@ -98,6 +122,7 @@ struct View {
             t.v=-coord(2)*scale;
             t.inFront=std::isfinite(t.u)&&std::isfinite(t.v);
         }
+        if(t.flight<0)return;
         if(!(sx>0&&sy>0&&sx<0.1f&&sy<0.1f))return;
         if(follow()){followAim(t);return;}
         if(!scoped())return;
@@ -126,11 +151,112 @@ template<class Read> V displacement(Read read,DWORD body,float step){
        !read(body+0x70,speed) || !(speed.length()<3))return {};
     return speed*step;
 }
+// Session-only observation, deliberately outside the game's rollback state.
+struct Scout {
+    DWORD id{};
+    LONG start{},last{};
+    V head{},eye{},origin{},hit{};
+    float yaw{},pitch{},zoom{},distance{};
+    int flight{};
+    bool invalid{};
+    void begin(const View& c,const Target& t,LONG cursor){
+        *this={};
+        if(c.mode!=7 || !t.id)return;
+        id=t.id; start=last=cursor; head=t.head; eye=c.eye;
+        yaw=c.yaw; pitch=c.pitch; zoom=c.zoom;
+    }
+    void observe(const View& c,const Target* t,LONG cursor,float step){
+        if(!id || invalid || flight || cursor==last)return;
+        if(cursor!=last+1 || !t || t->id!=id || c.mode!=7 ||
+           std::abs(zoom-c.zoom)>.01f || !(step>0 && step<=3)){
+            invalid=true;return;
+        }
+        last=cursor;
+        if(cursor==start+1){
+            // Camera at the end of the aim step launches the following shot.
+            origin=c.eye-c.front*.4f;
+            return;
+        }
+        const float d=(t->head-origin).length()-.4f;
+        const float next=distance+8*step;
+        if(!(d>=distance) || distance>400 || cursor-start>301){invalid=true;return;}
+        if(d<=next){hit=t->head;flight=int(cursor-start-1);}
+        distance=next;
+    }
+    bool restore(const View& c,Target& t,LONG cursor)const{
+        if(!flight || invalid || cursor!=start || t.id!=id || c.mode!=7 ||
+           (t.head-head).length()>.05f || (c.eye-eye).length()>.05f ||
+           std::abs(c.yaw-yaw)>.001f || std::abs(c.pitch-pitch)>.001f ||
+           std::abs(c.zoom-zoom)>.01f)return false;
+        t.lead=(hit-t.head)- (origin-(c.eye-c.front*.4f));
+        t.flight=flight;t.solved=false;t.limited=false;t.dx=t.dy=0;
+        c.project(t);
+        return t.solved;
+    }
+};
+struct Basis {
+    struct Axis {V v;DWORD pad;} a[3];
+    static float dot(V a,V b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+    V local(V d)const{return {dot(d,a[0].v),dot(d,a[1].v),dot(d,a[2].v)};}
+    V world(V d)const{return a[0].v*d.x+a[1].v*d.y+a[2].v*d.z;}
+    bool valid()const{
+        for(int i=0;i<3;++i)
+            if(!(std::abs(a[i].v.length()-1)<.015f && std::abs(dot(a[i].v,a[(i+1)%3].v))<.015f))return false;
+        return true;
+    }
+};
+struct Estimate {
+    V point{};
+    LONG age{};
+    float error=-1,translationError=-1;
+    const char* event="none";
+};
+struct HeadTrack {
+    DWORD id{},vehicle{},hierarchy{};
+    LONG last{},sample{};
+    V raw{},root{},offset{};
+    bool ready{},gap{};
+    Estimate update(Target& t,DWORD car,DWORD h,LONG cursor,const Basis& basis){
+        Estimate e{};
+        const float length=(t.head-t.root).length();
+        // Only seed from the observed seated pose. A short frozen interval
+        // can still pass the overlay's general 2.5 m sanity check.
+        const bool seated=std::abs(length-.446f)<.012f;
+        if(id!=t.id||vehicle!=car||hierarchy!=h||cursor<last||cursor-sample>180){
+            *this={};id=t.id;vehicle=car;hierarchy=h;
+        }
+        const bool repeated=ready && cursor==last;
+        last=cursor;
+        if(ready){
+            e.point=t.root+basis.world(offset);
+            e.age=cursor-sample;
+            const bool frozen=(raw-t.head).length()<.0001f;
+            if(frozen||!seated){
+                if((root-t.root).length()>.001f||!seated||gap){
+                    gap=true;t.estimated=true;t.head=e.point;
+                    e.event=repeated?"repeat":"estimate";
+                }
+                return e;
+            }
+            if(repeated)return e;
+            e.error=(t.head-e.point).length();
+            e.translationError=(t.head-(t.root+(raw-root))).length();
+            e.event=gap?"refresh":"live";
+        }else if(!seated){e.event="unseeded";return e;}
+        else e.event="seed";
+        raw=t.head;root=t.root;sample=cursor;offset=basis.local(raw-root);
+        gap=false;ready=true;
+        return e;
+    }
+};
+
 struct Scene {
+    std::array<HeadTrack,140> tracks{};
+    float step{};
     View cam{};
     std::vector<Target> list;
     int stale{};
-    template<class Read> bool scan(Read read){
+    template<class Read> bool scan(Read read,FILE* trace=nullptr,unsigned segment=0,LONG cursor=0,LONG movie=-1){
         list.clear();stale=0;
         BYTE active=0,playerIndex=0;
         DWORD pool=0,header[3]{},player=0,plugin=0;
@@ -155,35 +281,70 @@ struct Scene {
             const float d=(v.pivot-v.eye).length();
             if(d>0 && d<1.7f+2*std::cos(v.pitch)-.03f)v.clippedDistance=d;
         }
-        float step=0;
+        step=0;
         if(!read(0x97242c,step))step=0;
         const V playerMove=displacement(read,player,step);
         for(int i=0;i<140;i++){
             const DWORD p=header[0]+i*0x6d8;
-            if((flags[i]&128)||player==p)continue;
+            if((flags[i]&128)||player==p){tracks[i]={};continue;}
             Target t{};float hp=0;WORD model=0;
-            if(!read(p+0x354,hp)||!(hp>0&&hp<1e6f)||!read(p+92,model)||!read(p+52,t.root)||
-               !t.root.valid()||(t.root-v.eye).length()>600)continue;
-            t.id=(DWORD(model)<<16)|(i<<8)|flags[i]; t.slot=i;t.model=model;
-            DWORD cl=0,link=0,h=0,frame=0,tag=0,bones[5]{};
-            // CPedIK head slot 2 -> HAnim node ID, not matrix index.
-            if(!read(p+76,cl)||!cl||!read(cl+8,link)||link<64||link==cl+8||
-               !read(link-64+plugin,h)||!h||!read(h,bones)||!bones[1]||bones[1]>128||
-               !read(p+0x1b0,frame)||!frame||!read(frame+20,tag)||tag!=5)continue;
+            DWORD cl=0,link=0,h=0,frame=0,tag=0,bones[5]{},bike=0;
+            WORD type=0;BYTE riding=0;
             std::array<DWORD,512> nodes{};
-            if(!read(bones[4],nodes.data(),bones[1]*16))continue;
-            DWORD j=0;while(j<bones[1]&&nodes[j*4]!=tag)++j;
-            if(j==bones[1]||!read(bones[2]+64*j+48,t.head)||!t.head.valid()||
-               !((t.head-t.root).length()<2.5f)){++stale;continue;}
-            DWORD bike=0;WORD type=0;BYTE riding=0;
+            bool headRead=false,rootRead=false;
+            auto inspect=[&]() -> const char* {
+                rootRead=read(p+52,t.root);
+                if(!read(p+92,model)||!read(p+0x354,hp)||!rootRead)return "entity_read";
+                t.id=(DWORD(model)<<16)|(i<<8)|flags[i]; t.slot=i;t.model=model;
+                if(!read(p+76,cl)||!cl)return "no_clump";
+                if(!read(cl+8,link)||link<64||link==cl+8)return "no_atomic";
+                if(!read(link-64+plugin,h)||!h||!read(h,bones)||!bones[1]||bones[1]>128)return "no_hierarchy";
+                if(!read(p+0x1b0,frame)||!frame||!read(frame+20,tag)||tag!=5)return "head_tag";
+
+                if(!read(bones[4],nodes.data(),bones[1]*16))return "node_read";
+                DWORD j=0;while(j<bones[1]&&nodes[j*4]!=tag)++j;
+                if(j==bones[1])return "no_head";
+                headRead=read(bones[2]+64*j+48,t.head);
+                if(!headRead||!t.head.valid())return "head_read";
+                if(!((t.head-t.root).length()<2.5f))return "stale";
+                return "ok";
+            };
+            const char* bone=inspect();
+            const char* result=!rootRead||!t.root.valid()?"root":!(hp>0&&hp<1e6f)?"health":
+                (t.root-v.eye).length()>600?"range":bone;
             const bool aboard=read(p+0x3ac,riding)&&riding&&read(p+0x3a8,bike)&&bike;
+            const V raw=t.head;
+            Estimate pred{};
+            Basis basis{};
+            if(aboard && read(bike+92,type) && type==217 && headRead && raw.valid() &&
+               (!strcmp(result,"ok")||!strcmp(result,"stale")) && read(p+4,basis) && basis.valid()){
+                pred=tracks[i].update(t,bike,h,cursor,basis);
+                if(t.estimated)result="estimated";
+            }else tracks[i]={};
+            auto logRow=[&](){
+                if(!trace)return;
+                V vehicle{};
+                const bool vehicleRead=aboard&&read(bike+92,type)&&read(bike+52,vehicle);
+                fprintf(trace,"%u,%ld,%ld,%d,%u,%u,%.2f,%u,%08lx,%u,%d,%.5f,%.5f,%.5f,%d,%.5f,%.5f,%.5f,%08lx,%08lx,%08lx,%lu,%d,%.5f,%.5f,%.5f,%.5f,%s,%s,%d,%d,%.5f,%.5f,%u,%.3f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%s,%ld,%.6f,%.6f,%.6f,%.6f,%.6f\n",
+                    segment,cursor,movie,i,unsigned(flags[i]),unsigned(model),hp,unsigned(riding),bike,unsigned(type),
+                    int(vehicleRead),vehicle.x,vehicle.y,vehicle.z,int(rootRead),t.root.x,t.root.y,t.root.z,
+                    cl,h,bones[2],tag,int(headRead),raw.x,raw.y,raw.z,
+                    headRead?(raw-t.root).length():-1.,bone,result,int(t.inFront),int(t.solved),t.u,t.v,
+                    unsigned(v.mode),v.zoom,v.eye.x,v.eye.y,v.eye.z,v.front.x,v.front.y,v.front.z,
+                    pred.event,pred.age,pred.point.x,pred.point.y,pred.point.z,pred.error,pred.translationError);
+            };
+            if(!t.estimated && strcmp(result,"ok")!=0){
+                if(!strcmp(result,"stale")||!strcmp(result,"no_head")||!strcmp(result,"head_read"))++stale;
+                logRow();continue;
+            }
+
             t.candidate=(model==109||model==110)&&aboard&&read(bike+92,type)&&type==198;
-            t.lead=displacement(read,aboard?bike:p,step)-playerMove;
-            for(DWORD k=0;k<bones[1];++k){
+            v.predict(t,displacement(read,aboard?bike:p,step),playerMove,step);
+            for(DWORD k=0;!t.estimated && k<bones[1];++k){
                 const DWORD id=nodes[k*4];
                 if(id<t.pose.size()&&read(bones[2]+64*k+48,t.pose[id])&&(t.pose[id]-t.root).length()<2.5f)t.known[id]=true;
             }
-            v.project(t);list.push_back(t);
+            v.project(t);logRow();list.push_back(t);
         }
         std::sort(list.begin(),list.end(),[](const Target& a,const Target& b){
             if(a.candidate!=b.candidate)return a.candidate;

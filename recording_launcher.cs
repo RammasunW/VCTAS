@@ -1004,6 +1004,121 @@ internal sealed partial class RecordingLauncher : Form
         return null;
     }
 
+    private sealed class KeyPicker : Form {
+        public int Value;
+        protected override bool ProcessCmdKey(ref Message msg, Keys keys){
+            int k=(int)(keys & Keys.KeyCode);
+            if(k==27){DialogResult=DialogResult.Cancel;return true;}
+            if(k<8 || (k>=16&&k<=18)||k==91||k==92||(k>=160&&k<=165))return true;
+            int m=((keys&Keys.Control)!=0?2:0)|((keys&Keys.Alt)!=0?1:0)|((keys&Keys.Shift)!=0?4:0);
+            Value=k+256*m;
+            DialogResult=DialogResult.OK;
+            return true;
+        }
+    }
+    private static string KeyLabel(int value){
+        int k=value%256;
+        string s=k==111?"Num/":k==106?"Num*":k==107?"Num+":k==109?"Num-":
+            k==34?"PgDn":k==33?"PgUp":k>=96&&k<=105?"Num"+(k-96):((Keys)k).ToString();
+        return ((value&512)!=0?"Ctrl+":"")+((value&256)!=0?"Alt+":"")+((value&1024)!=0?"Shift+":"")+s;
+    }
+    private void EditKeys(Form parent){
+        var spec=@"17 111 0 Show aim overlay|显示瞄准标记
+18 106 0 Next target|下一个目标
+19 107 0 Queue aim|排入瞄准
+20 109 0 Manual scout or reset|手动侦察或重置
+21 96 0 Auto Scout|自动侦察
+1 45 0 Freeze or run|暂停或运行
+2 34 0 Advance one frame|推进一帧
+6 33 0 Replay one frame|回放一帧
+13 36 0 Record at 30 FPS|连续录制
+15 36 4 Record at 30 FPS (alternate)|连续录制（备用）
+3 115 0 Arm save|准备保存
+4 119 0 Arm load|准备读取
+5 121 0 Export|导出
+7 122 0 Step back|后退一帧
+8 45 2 Mouse mode|鼠标模式
+9 115 2 Save retry checkpoint|保存重试检查点
+10 122 2 Restore retry checkpoint|读取重试检查点
+11 119 2 Seek|跳转
+12 121 2 Toggle panels|显示或隐藏面板
+14 35 0 Cursor lock|锁定鼠标
+16 90 2 Undo|撤销
+272 101 0 Clear mouse|清除鼠标移动
+273 100 0 Mouse left|鼠标左移
+274 102 0 Mouse right|鼠标右移
+275 104 0 Mouse up|鼠标上移
+276 98 0 Mouse down|鼠标下移
+289 100 2 Mouse left ×16|鼠标左移 ×16
+290 102 2 Mouse right ×16|鼠标右移 ×16
+291 104 2 Mouse up ×16|鼠标上移 ×16
+292 98 2 Mouse down ×16|鼠标下移 ×16
+301 37 2 Timeline previous|时间轴上一个
+302 39 2 Timeline next|时间轴下一个
+303 13 2 Timeline seek|时间轴跳转".Split('\n').Select(line=>line.Trim().Split(new[]{' '},4)).ToArray();
+        var defaults=spec.ToDictionary(a=>int.Parse(a[0]),a=>int.Parse(a[1])+256*int.Parse(a[2]));
+        var keys=new Dictionary<int,int>(defaults);
+        var path=Path.Combine(build,"tas-keys.txt");
+        try{
+            if(File.Exists(path))foreach(string line in File.ReadAllLines(path)){
+                string[] a=line.Split(' ');
+                int id=int.Parse(a[0]);
+                if(defaults.ContainsKey(id))keys[id]=int.Parse(a[1])+256*int.Parse(a[2]);
+            }
+        }catch(Exception e){MessageBox.Show(parent,e.Message);keys=new Dictionary<int,int>(defaults);}
+        using(var f=new Form{Text=L("TAS shortcuts","TAS 快捷键"),Font=Font,StartPosition=FormStartPosition.CenterParent,
+            ClientSize=new Size(560,530),MinimumSize=new Size(420,360)}){
+            var list=new ListView{Dock=DockStyle.Fill,View=View.Details,FullRowSelect=true,MultiSelect=false,HideSelection=false};
+            list.Columns.Add(L("Action","操作"),300);
+            list.Columns.Add(L("Shortcut","快捷键"),205);
+            foreach(var a in spec){
+                int id=int.Parse(a[0]);
+                list.Items.Add(new ListViewItem(new[]{a[3].Split('|')[chinese?1:0],KeyLabel(keys[id])}){Tag=id});
+            }
+            list.Items[0].Selected=true;
+            var bar=Buttons();
+            bar.Dock=DockStyle.Bottom;
+            var edit=new Button();var reset=new Button();var save=new Button();
+            ConfigureButton(edit,L("Change…","修改…"),110,delegate{
+                if(list.SelectedItems.Count==0)return;
+                var row=list.SelectedItems[0];
+                using(var p=new KeyPicker{Text=row.Text,Font=Font,StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(400,85)}){
+                    p.Controls.Add(new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,
+                        Text=L("Press a shortcut. Esc cancels.","按下快捷键，Esc 取消。")});
+                    if(p.ShowDialog(f)!=DialogResult.OK)return;
+                    int k=p.Value%256;
+                    if(new[]{116,117,118,120,123}.Contains(k)||p.Value==371){
+                        MessageBox.Show(f,L("Reserved shortcut. Choose another.","快捷键已保留，请选择其他按键。"));return;
+                    }
+                    keys[(int)row.Tag]=p.Value;row.SubItems[1].Text=KeyLabel(p.Value);
+                }
+            });
+            list.DoubleClick+=delegate{edit.PerformClick();};
+            ConfigureButton(reset,L("Defaults","恢复默认"),110,delegate{
+                keys=new Dictionary<int,int>(defaults);
+                foreach(ListViewItem row in list.Items)row.SubItems[1].Text=KeyLabel(keys[(int)row.Tag]);
+            });
+            ConfigureButton(save,L("Save keys","保存快捷键"),115,delegate{
+                var dup=keys.Values.GroupBy(v=>v).FirstOrDefault(g=>g.Count()>1);
+                if(dup!=null){MessageBox.Show(f,L("Duplicate shortcut ","快捷键重复 ")+KeyLabel(dup.Key));return;}
+                try{
+                    string tmp=path+"."+Guid.NewGuid().ToString("N");
+                    File.WriteAllLines(tmp,keys.Select(x=>x.Key+" "+(x.Value%256)+" "+(x.Value/256)+" "+KeyLabel(x.Value)),Encoding.ASCII);
+                    if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);
+                    f.Close();
+                }catch(Exception e){MessageBox.Show(f,e.Message);}
+            },true);
+            bar.Controls.AddRange(new Control[]{edit,reset,save});
+            f.Controls.Add(list);f.Controls.Add(bar);
+            f.Controls.Add(new Label{Dock=DockStyle.Top,Height=52,Text=L(
+                "Double-click an action. Ctrl, Alt and Shift can be combined. Changes apply next launch. F5–F7 and F9 belong to the savestate tool.",
+                "双击操作，可组合 Ctrl、Alt 和 Shift。下次启动游戏生效。F5–F7 和 F9 由存档工具使用。")});
+            f.AutoScaleDimensions=new SizeF(96,96);f.AutoScaleMode=AutoScaleMode.Dpi;
+            f.ShowDialog(parent);
+        }
+    }
+
+
     private bool ConfigureInstalls(bool requireFolders = false)
     {
         using (var dialog = new Form {
@@ -1090,7 +1205,9 @@ internal sealed partial class RecordingLauncher : Form
             }, true);
             var cancel = new Button { DialogResult = DialogResult.Cancel };
             ConfigureButton(cancel, L("Cancel", "取消"), 82, null);
-            buttons.Controls.AddRange(new Control[] { save, cancel });
+            var hotkeys = new Button();
+            ConfigureButton(hotkeys,L("Hotkeys…","快捷键…"),108,delegate{ EditKeys(dialog); });
+            buttons.Controls.AddRange(new Control[] { hotkeys, save, cancel });
             fields.Controls.Add(buttons, 0, 7);
             fields.SetColumnSpan(buttons, 2);
             dialog.Controls.Add(fields);

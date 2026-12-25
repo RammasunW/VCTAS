@@ -1,4 +1,4 @@
-# Vice City TAS · Windows v0.1.0-rc.3
+# Vice City TAS · Windows v0.1.0-rc.3.2
 
 Record and edit inputs against the original **Japanese Capcom 2004 PC executable**. Freeze, step, record at 30 Hz, branch from checkpoints and compare playback against the recorded input, gameplay and RNG data.
 
@@ -73,11 +73,22 @@ Tommy appears as a teal skeleton on foot and inside vehicles when bone data is v
 
 **One-frame aim assist (JP only).** Use a windowed game. Freeze during manual recording or after a retake has finished seeking. Let the on-foot mouse camera settle. For first-person weapons, enter aim view and finish zooming first.
 
+
+**Setup → Hotkeys** lets you double-click an action and press a new combination. Save keys and relaunch the game. The instructions below use defaults. Bindings live in tas-keys.txt beside the launcher. The provider owns F5, F6, F7 and F9. Keys and modifiers may still trigger gameplay actions.
+
+**RC3.2 helicopter tracking.** For helicopter model 217, the tool can reconstruct head positions from passenger position and orientation after observing a suitable seated pose. Pink ~ and EST indicate estimates. For long shots, zoom to 15° and wait for a cyan or gold marker before scouting. Missing initial poses, animation changes and seeks can interrupt tracking. Markers do not test whether a bullet can pass through an obstacle. Firing stays manual.
+
+**Optional diagnostics.** Create an empty aim-debug.txt beside tas-launcher.exe before launching. Showing markers writes passenger-heads.csv in the run folder. Queuing an observed shot starts sniper-shots.csv. Step individually with the overlay open to sample each frame. Remove the flag after testing as logs can grow quickly.
+
+**Auto Scout (numpad 0).** Freeze in a retake with a steady sniper scope. Select with numpad / and *, enable Num Lock, keep holding only the scope button, then tap numpad 0. Keep focus while the tool saves to a free slot, observes up to 32 unrecorded frames and rolls back. At AIM QUEUED, tap Page Down to aim, then hold fire and step once. The scratch save stays on disk. If rollback fails, restore a known good checkpoint before recording. A change in target motion can still cause a miss.
+
+**Experimental sniper scout.** Use a separate retake and save a fresh checkpoint in an unused slot with the scope settled. Select the head with numpad / and *, then press numpad minus. Tap Page Down one frame at a time without firing until Head sampled. Restore that checkpoint without hiding the overlay or changing targets. At Observed head ready, press numpad +, step once, then hold fire and step once more. Minus clears the sample. Scout steps are ordinary recorded inputs replaced when you branch. Changes to animation, target motion or RNG can spoil the estimate.
+
 1. Press numpad **/** to show head markers and **\*** to cycle candidates.
 2. Press numpad **+** once to queue the displayed mouse movement. Keep the same camera mode and press **Page Down** once. Hiding the overlay cancels the queue.
 3. Check the result and fire manually on a later frame. The movie stores the mouse movement. Playback does not search for the target again.
 
-Supports normal on-foot mouse aiming (4), sniper (7), rocket launcher (8) and first-person rifle (34). The marker shows the current head. Lead estimates one update of relative movement from the last simulation step, using vehicle velocity for riders. It cannot predict animation, turning, camera collision changes, projectile travel or the later firing frame. Recheck before firing. Unknown sensitivity patches, stale head poses, motion and integer rounding can spoil the result. Each axis is limited to ±1,024 per step. Recalculate after a partial turn. A marker does not guarantee a clear shot.
+Supports normal on-foot mouse aiming (4), sniper (7), rocket launcher (8) and first-person rifle (34). The marker shows the current head. Sniper mode 7 estimates flight in simulation updates from the last time step. Queue the aim, advance once, then fire on the very next step. Other modes use one update of relative movement without projectile travel. Riders use vehicle velocity. Animation, turns, delayed fire, time-scale changes and camera collisions can invalidate the estimate. Recheck before firing. Unknown sensitivity patches, stale head poses, motion and integer rounding can spoil the result. Each axis is limited to ±1,024 per step. Recalculate after a partial turn. A marker does not guarantee a clear shot.
 
 **Road View.** Enable **Show Road View** in the launcher before starting the game. The launcher remembers the choice and supplies your game folder. The separate window follows the player facing forward even while you look back. Focus it to use **Tab** for overhead/chase, **wheel** for distance, **P** for pedestrians and **T** for always on top. Arrange it before recording, then return focus to the game.
 

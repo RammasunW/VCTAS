@@ -1,4 +1,5 @@
 #include "control_hud.h"
+#include "shortcuts.h"
 #include "ui_language.h"
 #include <windowsx.h>
 #include <algorithm>
@@ -596,23 +597,23 @@ void DrawPanel(HDC dc, const ControlHudState& state, bool compact) {
             Label(dc, {130, row, 293, row + 21}, meaning, muted);
             row += 21;
         };
-        shortcut(L"Insert", ui::Text(L"Freeze / run", L"冻结 / 运行"));
+        shortcut((shortcuts::name(1,L"Insert")).c_str(), ui::Text(L"Freeze / run", L"冻结 / 运行"));
         if (state.continuousHotkey)
-            shortcut(L"Home", ui::Text(L"Record or freeze at 30 FPS", L"30 FPS 录制 / 冻结"));
-        shortcut(L"Page Down", ui::Text(L"Advance one frame", L"推进一帧"));
-        shortcut(L"Page Up", ui::Text(L"Replay recorded frame", L"回放下一帧"));
+            shortcut((shortcuts::name(13,L"Home")).c_str(), ui::Text(L"Record or freeze at 30 FPS", L"30 FPS 录制 / 冻结"));
+        shortcut((shortcuts::name(2,L"Page Down")).c_str(), ui::Text(L"Advance one frame", L"推进一帧"));
+        shortcut((shortcuts::name(6,L"Page Up")).c_str(), ui::Text(L"Replay recorded frame", L"回放下一帧"));
         if (state.rewind)
-            shortcut(L"F11 \u2192 F9", ui::Text(L"Back one frame", L"回退一帧"));
-        shortcut(L"F4 \u2192 F5", ui::Text(L"Save checkpoint", L"保存检查点"));
-        shortcut(L"F8 \u2192 F9", ui::Text(L"Load checkpoint", L"读取检查点"));
+            shortcut((shortcuts::name(7,L"F11")+L" → F9").c_str(), ui::Text(L"Back one frame", L"回退一帧"));
+        shortcut((shortcuts::name(3,L"F4")+L" → F5").c_str(), ui::Text(L"Save checkpoint", L"保存检查点"));
+        shortcut((shortcuts::name(4,L"F8")+L" → F9").c_str(), ui::Text(L"Load checkpoint", L"读取检查点"));
         if (state.mouseToggle)
-            shortcut(L"Ctrl + Insert", ui::Text(L"Switch mouse mode", L"切换鼠标模式"));
+            shortcut((shortcuts::name(8,L"Ctrl + Insert")).c_str(), ui::Text(L"Switch mouse mode", L"切换鼠标模式"));
         if (state.cursorLockHotkey)
-            shortcut(L"End", ui::Text(L"Lock / release mouse", L"锁定 / 释放鼠标"));
-        shortcut(L"F10", ui::Text(L"Export movie", L"导出录像"));
+            shortcut((shortcuts::name(14,L"End")).c_str(), ui::Text(L"Lock / release mouse", L"锁定 / 释放鼠标"));
+        shortcut((shortcuts::name(5,L"F10")).c_str(), ui::Text(L"Export movie", L"导出录像"));
         if (state.queuedMouse) {
-            Label(dc, {14, row + 4, 298, row + 25}, ui::Text(L"Num 4 / 6  X     Num 8 / 2  Y", L"小键盘 4 / 6 调整 X，8 / 2 调整 Y"), highlight);
-            Label(dc, {14, row + 24, 298, row + 45}, ui::Text(L"Ctrl  16 units     Num 5  Clear", L"Ctrl 加速至 16 单位，小键盘 5 清除"), muted);
+            Label(dc, {14, row + 4, 298, row + 25}, (shortcuts::name(273,L"Num4")+L"/"+shortcuts::name(274,L"Num6")+L" X   "+shortcuts::name(275,L"Num8")+L"/"+shortcuts::name(276,L"Num2")+L" Y").c_str(), highlight);
+            Label(dc, {14, row + 24, 298, row + 45}, (shortcuts::name(272,L"Num5")+ui::Text(L" Clear",L" 清除")).c_str(), muted);
         }
     }
 
@@ -971,7 +972,7 @@ void DrawTimeline(HDC dc, const TimelineWindowState& state, const std::wstring& 
     button(reviewButton, state.reviewing ? ui::Text(L"Stop review", L"停止回放") :
         ui::Text(L"Play from here", L"从此处回放"),
         state.reviewing || (state.canReview && state.selected >= 0 && state.selected < state.length));
-    button(undoButton, ui::Text(L"Undo (Ctrl+Z)", L"撤销 (Ctrl+Z)"), state.canUndo);
+    button(undoButton, (std::wstring(ui::Text(L"Undo (",L"撤销 ("))+shortcuts::name(16,L"Ctrl+Z")+L")").c_str(), state.canUndo);
     button(exportButton, ui::Text(L"Export take", L"导出版本"), state.canExport);
 
     std::wstring status = notice;
@@ -1026,7 +1027,7 @@ void TimelineWindow::RegisterShortcuts(bool registerKeys) {
     shortcuts_ = registerKeys;
     for (int i = 0; i < static_cast<int>(std::size(timelineShortcuts)); ++i) {
         if (registerKeys)
-            RegisterHotKey(window_, i + 1, MOD_CONTROL | (timelineShortcuts[i] == VK_RETURN ? MOD_NOREPEAT : 0U),
+            shortcuts::reg(window_, i + 1, MOD_CONTROL | (timelineShortcuts[i] == VK_RETURN ? MOD_NOREPEAT : 0U),
                            timelineShortcuts[i]);
         else
             UnregisterHotKey(window_, i + 1);

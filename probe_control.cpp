@@ -1,5 +1,6 @@
 #include "timing.h"
 #include "probe_control.h"
+#include "shortcuts.h"
 #include "aim_overlay.h"
 #include "control_hud.h"
 #include "jp_input_display.h"
@@ -2624,13 +2625,13 @@ void UnregisterMouseKeys() {
 
 bool RegisterMouseKeys() {
     for (int i = 0; i < static_cast<int>(std::size(mouseKeys)); ++i) {
-        if (!RegisterHotKey(nullptr, mouseKeyBase + i, MOD_NOREPEAT, mouseKeys[i].key)) {
+        if (!shortcuts::reg(nullptr, mouseKeyBase + i, MOD_NOREPEAT, mouseKeys[i].key)) {
             std::fprintf(stderr, "Could not register Numpad %u (Windows error %lu).\n",
                          mouseKeys[i].key - VK_NUMPAD0, GetLastError());
             UnregisterMouseKeys();
             return false;
         }
-        if (i && !RegisterHotKey(nullptr, coarseMouseKeyBase + i, MOD_CONTROL | MOD_NOREPEAT, mouseKeys[i].key))
+        if (i && !shortcuts::reg(nullptr, coarseMouseKeyBase + i, MOD_CONTROL | MOD_NOREPEAT, mouseKeys[i].key))
             std::fprintf(stderr, "Could not register Ctrl+Numpad %u (Windows error %lu).\n",
                          mouseKeys[i].key - VK_NUMPAD0, GetLastError());
     }
@@ -2638,7 +2639,7 @@ bool RegisterMouseKeys() {
 }
 
 void UnregisterFrameKeys() {
-    for(int id=17;id<=19;++id) UnregisterHotKey(nullptr,id);
+    for(int id=17;id<=21;++id) UnregisterHotKey(nullptr,id);
     for (const auto& hotkey : frameKeys)
         UnregisterHotKey(nullptr, hotkey.id);
     UnregisterHotKey(nullptr, mouseModeKey);
@@ -2653,11 +2654,15 @@ void UnregisterFrameKeys() {
 void RegisterFrameKeys(bool recordManual, bool repeatStep, bool& canToggleMouse, bool& canRecordContinuously,
                        bool& canToggleCursorLock) {
     if(recordManual){
-        if(!RegisterHotKey(nullptr,17,MOD_NOREPEAT,VK_DIVIDE)||
-           !RegisterHotKey(nullptr,18,MOD_NOREPEAT,VK_MULTIPLY)||
-           !RegisterHotKey(nullptr,19,MOD_NOREPEAT,VK_ADD)){
-            for(int id=17;id<=19;++id) UnregisterHotKey(nullptr,id);
+        if(!shortcuts::reg(nullptr,17,MOD_NOREPEAT,VK_DIVIDE)||
+           !shortcuts::reg(nullptr,18,MOD_NOREPEAT,VK_MULTIPLY)||
+           !shortcuts::reg(nullptr,19,MOD_NOREPEAT,VK_ADD)){
+            for(int id=17;id<=21;++id) UnregisterHotKey(nullptr,id);
             Note("Aim keys unavailable.");
+        }else if(!shortcuts::reg(nullptr,20,MOD_NOREPEAT,VK_SUBTRACT)){
+            Note("Aim scouting key unavailable.");
+        }else if(!shortcuts::reg(nullptr,21,MOD_NOREPEAT,VK_NUMPAD0)){
+            Note("Auto scout key unavailable.");
         }
     }
     canToggleMouse = false;
@@ -2665,7 +2670,7 @@ void RegisterFrameKeys(bool recordManual, bool repeatStep, bool& canToggleMouse,
     canToggleCursorLock = false;
     for (const auto& hotkey : frameKeys) {
         const auto modifiers = repeatStep && hotkey.key == stepVk ? 0U : MOD_NOREPEAT;
-        if (!RegisterHotKey(nullptr, hotkey.id, modifiers, hotkey.key)) {
+        if (!shortcuts::reg(nullptr, hotkey.id, modifiers, hotkey.key)) {
             const auto error = GetLastError();
             UnregisterFrameKeys();
             std::fprintf(stderr, "Could not register Insert, Page Down and Page Up (Windows error %lu). "
@@ -2673,26 +2678,26 @@ void RegisterFrameKeys(bool recordManual, bool repeatStep, bool& canToggleMouse,
             return;
         }
     }
-    canToggleCursorLock = RegisterHotKey(nullptr, cursorLockKey, MOD_NOREPEAT, VK_END) != FALSE;
+    canToggleCursorLock = shortcuts::reg(nullptr, cursorLockKey, MOD_NOREPEAT, VK_END) != FALSE;
     if (!canToggleCursorLock)
         std::fprintf(stderr, "Could not register End for cursor lock (Windows error %lu).\n", GetLastError());
     for (const auto modifiers : stepModifiers) {
-        if (!RegisterHotKey(nullptr, modifiedStepBase + static_cast<int>(modifiers), modifiers | MOD_NOREPEAT, stepVk))
+        if (!shortcuts::reg(nullptr, modifiedStepBase + static_cast<int>(modifiers), modifiers | MOD_NOREPEAT, stepVk))
             std::fprintf(stderr, "Could not register %s%s%sPage Down (Windows error %lu).\n",
                          modifiers & MOD_CONTROL ? "Ctrl+" : "", modifiers & MOD_ALT ? "Alt+" : "",
                          modifiers & MOD_SHIFT ? "Shift+" : "", GetLastError());
     }
     if (recordManual) {
-        if (!RegisterHotKey(nullptr, undoKey, MOD_CONTROL | MOD_NOREPEAT, 'Z'))
+        if (!shortcuts::reg(nullptr, undoKey, MOD_CONTROL | MOD_NOREPEAT, 'Z'))
             std::fprintf(stderr, "Could not register Ctrl+Z for undo (Windows error %lu).\n", GetLastError());
-        canToggleMouse = RegisterHotKey(nullptr, mouseModeKey, MOD_CONTROL | MOD_NOREPEAT, freezeVk) != FALSE;
+        canToggleMouse = shortcuts::reg(nullptr, mouseModeKey, MOD_CONTROL | MOD_NOREPEAT, freezeVk) != FALSE;
         if (!canToggleMouse)
             std::fprintf(stderr, "Could not register Ctrl+Insert for mouse mode (Windows error %lu).\n", GetLastError());
-        canRecordContinuously = RegisterHotKey(nullptr, continuousKey, MOD_NOREPEAT, VK_HOME) != FALSE;
+        canRecordContinuously = shortcuts::reg(nullptr, continuousKey, MOD_NOREPEAT, VK_HOME) != FALSE;
         if (!canRecordContinuously)
             std::fprintf(stderr, "Could not register Home for 30 FPS recording (Windows error %lu).\n", GetLastError());
         // Shift is usually held while resuming play, so accept Shift+Home too.
-        RegisterHotKey(nullptr, continuousShiftKey, MOD_SHIFT | MOD_NOREPEAT, VK_HOME);
+        shortcuts::reg(nullptr, continuousShiftKey, MOD_SHIFT | MOD_NOREPEAT, VK_HOME);
     }
 }
 
@@ -3409,6 +3414,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         report.movieRetailEnabled = true;
     }
     const bool unattended = std::filesystem::is_regular_file(directory / L"background-verify.v1", error);
+    if(!shortcuts::load(unattended)){Note("Invalid tas-keys.txt. Reset shortcuts in Setup.");return false;}
     if (unattended && (!retake || !batchFrames || !movie || draft || jp::Read(report.constantRng)))
         return false;
     const bool confineCursor = !unattended && std::filesystem::is_regular_file(directory / L"confine-cursor.v1", error);
@@ -3441,23 +3447,23 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         return false;
     }
     for (const auto& hotkey : sessionKeys) {
-        if (!RegisterHotKey(nullptr, hotkey.id, MOD_NOREPEAT, hotkey.key)) {
+        if (!shortcuts::reg(nullptr, hotkey.id, MOD_NOREPEAT, hotkey.key)) {
             UnregisterKeys();
             std::fputs("Could not register the TAS session keys. Close software using F4, F8 or F10.\n", stderr);
             return false;
         }
     }
-    const bool canRewind = recordManual && RegisterHotKey(nullptr, rewindKey, MOD_NOREPEAT, VK_F11);
+    const bool canRewind = recordManual && shortcuts::reg(nullptr, rewindKey, MOD_NOREPEAT, VK_F11);
     if (recordManual && !canRewind)
         std::fprintf(stderr, "Could not register F11 for rewind (Windows error %lu).\n", GetLastError());
     const bool canSaveDriveCheckpoint = canRewind && restoreCheckpointRng &&
-        RegisterHotKey(nullptr, saveDriveCheckpointKey, MOD_CONTROL | MOD_NOREPEAT, VK_F4);
+        shortcuts::reg(nullptr, saveDriveCheckpointKey, MOD_CONTROL | MOD_NOREPEAT, VK_F4);
     const bool canRewindDriveCheckpoint = canSaveDriveCheckpoint &&
-        RegisterHotKey(nullptr, rewindDriveCheckpointKey, MOD_CONTROL | MOD_NOREPEAT, VK_F11);
+        shortcuts::reg(nullptr, rewindDriveCheckpointKey, MOD_CONTROL | MOD_NOREPEAT, VK_F11);
     if (canSaveDriveCheckpoint && !canRewindDriveCheckpoint)
         UnregisterHotKey(nullptr, saveDriveCheckpointKey);
     const bool canSeek = recordManual && restoreCheckpointRng &&
-        RegisterHotKey(nullptr, seekKey, MOD_CONTROL | MOD_NOREPEAT, VK_F8);
+        shortcuts::reg(nullptr, seekKey, MOD_CONTROL | MOD_NOREPEAT, VK_F8);
     if (recordManual && restoreCheckpointRng && !canSeek)
         std::fprintf(stderr, "Could not register Ctrl+F8 for seeking (Windows error %lu).\n", GetLastError());
     bool gameFocused = GetForegroundWindow() == window;
@@ -3581,7 +3587,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         if (unattended && !report.verificationWindow) {
             UnregisterKeys();
             if (replayPanels)
-                RegisterHotKey(nullptr, timelineKey, MOD_CONTROL | MOD_NOREPEAT, VK_F10);
+                shortcuts::reg(nullptr, timelineKey, MOD_CONTROL | MOD_NOREPEAT, VK_F10);
             report.verificationWindow = window;
         }
         requested = start;
@@ -3750,11 +3756,35 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         armPlayback(start, static_cast<DWORD>(count));
         return true;
     };
+    std::optional<TimelineWindow> timelineWindow;
     aim::Overlay sight;
+    // Detailed per-ped CSV output can grow rapidly during long recordings.
+    wchar_t exePath[32768]{};
+    if(GetModuleFileNameW(nullptr,exePath,32768) &&
+       std::filesystem::is_regular_file(std::filesystem::path(exePath).parent_path()/L"aim-debug.txt",error))
+        sight.tracePath=directory/L"passenger-heads.csv";
     std::optional<LONG> aimed;
+    struct AutoAim {
+        enum Phase { Off, Selecting, Saving, Sampling, Loading, Returning } phase{};
+        unsigned slot{},previous{},waiting{};
+        LONG start{};
+        ULONGLONG until{},keyDeadline{};
+        bool moved{};
+    } autoAim;
+    unsigned tempSlot=0;
+    std::optional<Checkpoint> tempPoint;
+    const auto stopScout=[&](const char* reason,bool uncertain){
+        Note(reason);
+        if(uncertain){movieNextCursor.reset();restoredCheckpoint=false;aimed.reset();}
+        if(!aimed)sight.scout={};
+        sight.autoQueued=aimed.has_value();
+        autoAim={};
+        sight.last=-1;
+        if(timelineWindow)timelineWindow->Notice(std::wstring(reason,reason+std::strlen(reason)));
+    };
     int mouseX = 0, mouseY = 0;
     std::optional<ControlHud> hud;
-    std::optional<TimelineWindow> timelineWindow;
+
     std::optional<TelemetryHud> telemetryHud;
     bool showDesktopTools = true;
     std::optional<TrafficMonitor> trafficMonitor;
@@ -3775,7 +3805,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             timelineWindow.reset();
             Note("Timeline window unavailable. Use the controls window and seek-jp.ps1.");
         }
-        if (RegisterHotKey(nullptr, timelineKey, MOD_CONTROL | MOD_NOREPEAT, VK_F10))
+        if (shortcuts::reg(nullptr, timelineKey, MOD_CONTROL | MOD_NOREPEAT, VK_F10))
             Note("Ctrl+F10 shows or hides the desktop TAS windows.");
     }
     jp::LiveTelemetry telemetry{};
@@ -3793,6 +3823,8 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             } else {
                 report.controlMouse = {mouseX, mouseY, queuedMouse || aimed==from.cursor};
                 aimed.reset();
+                if(sight.autoQueued)sight.scout={};
+                sight.autoQueued=false;
                 mouseX = mouseY = 0;
             }
         }
@@ -4139,14 +4171,15 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             std::fflush(stdout);
         }
         const auto boundary = Parked(report);
+        sight.movieFrame=boundary && checkpoint ? boundary->cursor-checkpoint->boundary.cursor : -1;
         const bool aimReady=recordManual && !unattended && focused && boundary && !continuous &&
             !movie && !review && !timelineOperation && !boundary->retailPlaying && pending==None &&
             !jp::Read(report.controlRestorePending);
-        if(aimReady){
+        if(aimReady && autoAim.phase==AutoAim::Off){
             sight.update(window,memoryProcess.get(),boundary->cursor,0,mouseX,mouseY);
-        }else sight.hide();
+        }else if(autoAim.phase==AutoAim::Off || !focused)sight.hide();
         if(aimed && (!aimReady || *aimed!=boundary->cursor)){
-            aimed.reset();mouseX=mouseY=0;
+            aimed.reset();sight.autoQueued=false;mouseX=mouseY=0;
         }
         const auto interruptions = jp::Read(report.controlInterrupted);
         const auto clockRejected = jp::Read(report.clockRejected);
@@ -4162,6 +4195,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 movieNextCursor.reset();
             }
         }
+        if(autoAim.phase==AutoAim::Sampling && (interruptions!=observedInterruptions || clockRejected!=observedClockRejected || !focused || (pending==Step && GetTickCount64()>=deadline)))sight.scout.invalid=true;
         if (interruptions != observedInterruptions) {
             observedInterruptions = interruptions;
             if (IsStep(pending)) {
@@ -4560,7 +4594,18 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             }
             pending = None;
         }
-        if (IsStep(pending) && boundary && !report.movieRetailEnabled && (movieReplayPreview || requested.retailPlaying ||
+        if(autoAim.phase==AutoAim::Sampling && pending==Step && boundary){
+            pending=None;
+            std::printf("scout sample cursor=%ld advanced=%d verified=%d timer=%d invalid=%d\n",boundary->cursor,int(AdvancedUpdates(requested,boundary,1)),int(boundary->lastStep.verified),int(boundary->lastStep.retailTimerMatched),int(sight.scout.invalid));
+            if(!AdvancedUpdates(requested,boundary,1) || boundary->retailPlaying ||
+               !boundary->lastStep.verified || !boundary->lastStep.retailTimerMatched){
+                sight.scout.invalid=true;
+            }else{
+                sight.update(window,memoryProcess.get(),boundary->cursor,0,mouseX,mouseY);
+                std::printf("scout head mode=%d fov=%f target=%lu invalid=%d\n",int(sight.scene.cam.mode),sight.scene.cam.zoom,sight.selected,int(sight.scout.invalid));
+                if(sight.scout.last!=boundary->cursor)sight.scout.invalid=true;
+            }
+        }else if (IsStep(pending) && boundary && !report.movieRetailEnabled && (movieReplayPreview || requested.retailPlaying ||
                                            boundary->retailPlaying || boundary->lastStep.retailReplay)) {
             const bool one = AdvancedUpdates(requested, boundary, 1);
             PrintBoundary(one ? "retail replay step" : "retail replay step unexpected", *boundary);
@@ -4778,7 +4823,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 PrintStreamCursorInterval("save", requested, *saved);
                 allowCheckpointFileIO();
                 const auto slot = FingerprintSlot(CheckpointPath(directory, operationSlot));
-                auto& savedCheckpoint = checkpoints[operationSlot - 1];
+                auto& savedCheckpoint = autoAim.phase==AutoAim::Saving ? tempPoint : checkpoints[operationSlot - 1];
                 if (operationSlot != 1)
                     savedCheckpoint.reset();
                 if (slot && SameTime(*saved, requested) && saved->worldCalls == requested.worldCalls &&
@@ -4800,6 +4845,13 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                             continue;
                         }
                         savedCheckpoint = captured;
+                        if(autoAim.phase==AutoAim::Saving){
+                            tempSlot=operationSlot;
+                            autoAim.phase=AutoAim::Sampling;
+                            autoAim.until=GetTickCount64()+15000;
+                            std::printf("auto scout saved cursor=%ld slot=%u\n",autoAim.start,tempSlot);
+                            continue;
+                        }
                         checkpointAlternate[operationSlot - 1] = timeline.branching;
                         std::printf("drive checkpoint saved slot=%u movieFrame=%ld gameplay=%016llx\n",
                                     operationSlot, saved->cursor - checkpoint->boundary.cursor,
@@ -4860,7 +4912,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             }
         }
         if (pending == FinishLoad && !jp::Read(report.controlForceSample)) {
-            const auto& load = checkpoints[operationSlot - 1];
+            const auto& load = autoAim.phase==AutoAim::Loading ? tempPoint : checkpoints[operationSlot - 1];
             if (const auto restored = Parked(report); restored && load) {
                 const auto& saved = load->boundary;
                 const bool checkGameplayDigest = saved.gameplayDigestValid &&
@@ -4943,7 +4995,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             }
         }
         if (pending == AwaitCursor && !jp::Read(report.controlRestorePending)) {
-            const auto& load = checkpoints[operationSlot - 1];
+            const auto& load = autoAim.phase==AutoAim::Loading ? tempPoint : checkpoints[operationSlot - 1];
             if (const auto restored = Parked(report); restored && load) {
                 const auto& saved = load->boundary;
                 pending = None;
@@ -5038,6 +5090,17 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                     ++loads;
                     reportedPark = true;
                     passed = passed && verified;
+                    if(autoAim.phase==AutoAim::Loading){
+                        if(verified && pathResult>=0 && restored->cursor==autoAim.start){
+                            movieNextCursor=restored->cursor;
+                            restoredCheckpoint=true;
+                            autoAim.moved=false;
+                            autoAim.phase=AutoAim::Returning;
+                            autoAim.until=GetTickCount64()+10000;
+                            std::printf("auto scout restored cursor=%ld flight=%d\n",restored->cursor,sight.scout.flight);
+                        }else stopScout("Scout restore rejected - reload a known checkpoint",true);
+                        continue;
+                    }
                     if (verified && replayCheckpoint && timelineOperation) {
                         cancelTimelineOperation({});
                         batchOffset = saved.cursor - checkpoint->boundary.cursor;
@@ -5188,6 +5251,88 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
         if (pending == None) {
             rewindFrames.reset();
             seeking = false;
+        }
+        // Do not send scout frames through Timeline::Capture or the undo stack.
+        if(autoAim.phase!=AutoAim::Off) {
+            const auto now=GetTickCount64();
+            if(timelineWindow){timelineWindow->Pump();(void)timelineWindow->TakeRequest();}
+            MSG ignored{};
+            while(PeekMessageW(&ignored,reinterpret_cast<HWND>(-1),WM_HOTKEY,WM_HOTKEY,PM_REMOVE)) {}
+            ReadProviderSlot(log,slotLogOffset,selectedSlot);
+            if(autoAim.phase==AutoAim::Saving && pending==None) {
+                stopScout("Scout save rejected",false);
+            } else if(autoAim.phase==AutoAim::Loading && pending==None) {
+                stopScout("Scout restore failed - reload a known checkpoint",true);
+            } else if(now>=autoAim.until && pending==None) {
+                stopScout("Scout timed out",autoAim.moved);
+            } else if(focused && boundary && pending==None && providerKey.Ready(now)) {
+                const bool returning=autoAim.phase==AutoAim::Returning;
+                const unsigned goal=returning?autoAim.previous:autoAim.slot;
+                if(autoAim.waiting && selectedSlot==autoAim.waiting)autoAim.waiting=0;
+                if(autoAim.waiting && now>autoAim.keyDeadline){
+                    stopScout("Scout slot switch failed",autoAim.moved);
+                }else if(autoAim.waiting){
+                    // Wait for the provider's slot acknowledgement.
+                }else if(selectedSlot!=goal){
+                    const unsigned d=(goal+checkpointSlotCount-selectedSlot)%checkpointSlotCount;
+                    const bool next=d<=checkpointSlotCount/2;
+                    if(providerKey.Start(next?VK_F7:VK_F6,window,now)){
+                        autoAim.waiting=1+(selectedSlot+(next?0:checkpointSlotCount-2))%checkpointSlotCount;
+                        autoAim.keyDeadline=now+3000;
+                    }
+                }else if(returning){
+                    const bool ready=!sight.scout.invalid && sight.scout.flight &&
+                        boundary->cursor==autoAim.start && sight.update(window,memoryProcess.get(),boundary->cursor,19,mouseX,mouseY);
+                    if(ready)aimed=boundary->cursor;
+                    else mouseX=mouseY=0;
+                    stopScout(ready?"Scout restored - aim queued":"Scout restored - no valid aim",false);
+                }else if(autoAim.phase==AutoAim::Sampling && !sight.scout.invalid && !sight.scout.flight &&
+                         boundary->cursor-autoAim.start<32 && !boundary->retailPlaying){
+                    requested=*boundary;
+                    report.controlMouse={0,0,true};
+                    report.controlTraceRng=false;
+                    report.controlRetailClip=0;
+                    movieNextCursor.reset();
+                    restoredCheckpoint=false;
+                    autoAim.moved=true;
+                    InterlockedExchange(&report.controlParked,0);
+                    pending=Step;
+                    deadline=now+2500;
+                    InterlockedExchange(&report.command,jp::ClockStep);
+                }else{
+                    const bool saving=autoAim.phase==AutoAim::Selecting;
+                    const auto file=CheckpointPath(directory,goal);
+                    allowCheckpointFileIO();
+                    std::error_code ec;
+                    const bool exists=std::filesystem::exists(file,ec);
+                    const bool safe=!ec && !checkpoints[goal-1] &&
+                        (saving ? (!exists || (tempPoint && tempSlot==goal && FingerprintSlot(file)==tempPoint->slot)) :
+                        (tempPoint && tempSlot==goal && FingerprintSlot(file)==tempPoint->slot));
+                    const auto length=std::filesystem::file_size(log,ec);
+                    if(!safe || ec || (saving && boundary->cursor!=autoAim.start) ||
+                       (GetAsyncKeyState(VK_F5)&0x8000) || (GetAsyncKeyState(VK_F9)&0x8000)){
+                        stopScout("Scout slot changed or unavailable",autoAim.moved);
+                    }else{
+                        requested=*boundary;
+                        operationSlot=goal;
+                        providerOffset=static_cast<std::streamoff>(length);
+                        traceBegin=jp::Read(report.rngTraceWriteCount);
+                        InterlockedExchange(&report.rngTraceActive,jp::Read(report.rngTraceInstalled)?
+                                            jp::RngTraceInterval:jp::RngTraceOff);
+                        if(!providerKey.Start(saving?VK_F5:VK_F9,window,GetTickCount64())){
+                            FinishRngInterval(report,"cancel",traceBegin,requested,nullptr,nullptr);
+                            stopScout("Scout checkpoint key failed",autoAim.moved);
+                        }else{
+                            autoAim.phase=saving?AutoAim::Saving:AutoAim::Loading;
+                            pending=saving?Save:Load;
+                            deadline=GetTickCount64()+20000;
+                            autoAim.until=deadline+15000;
+                        }
+                    }
+                }
+            }
+            Sleep(2);
+            continue;
         }
         std::optional<TimelineRequest> clickedAction;
         if (timelineWindow) {
@@ -5379,19 +5524,45 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
             const auto rawAction = modifiedStep ? 2 : coarseMouse ? key - coarseMouseKeyBase + mouseKeyBase : key;
             const auto action = rawAction == continuousShiftKey ? static_cast<WPARAM>(continuousKey) : rawAction;
             // Never let a modified Insert fall through to the plain freeze toggle.
-            if (action == 1 &&
+            if (action == 1 && !shortcuts::get(1).mods &&
                 ((GetAsyncKeyState(VK_CONTROL) & 0x8000) || (GetAsyncKeyState(VK_MENU) & 0x8000) ||
                  (GetAsyncKeyState(VK_SHIFT) & 0x8000)))
                 continue;
-            if(action>=17 && action<=19){
+            if(action==21){
+                if(!aimReady || !sight.visible || !checkpoint || !restoreCheckpointRng ||
+                   movieNextCursor!=boundary->cursor || !providerKey.Ready(GetTickCount64()) ||
+                   !sight.selected || sight.scene.cam.mode!=7 || !sight.scene.cam.sx){
+                    Note("Auto scout requires a selected scoped target at a verified recording frame.");
+                    continue;
+                }
+                ReadProviderSlot(log,slotLogOffset,selectedSlot);
+                unsigned spare=0;
+                for(unsigned i=checkpointSlotCount;i>diskSaveSlot;--i){
+                    if(checkpoints[i-1])continue;
+                    std::error_code ec;
+                    const bool exists=std::filesystem::exists(CheckpointPath(directory,i),ec);
+                    if(!ec && (!exists || (tempPoint && tempSlot==i))){spare=i;break;}
+                }
+                if(!spare){Note("Auto scout needs an unused retry slot.");continue;}
+                sight.scout={};sight.autoQueued=false;aimed.reset();mouseX=mouseY=0;
+                sight.update(window,memoryProcess.get(),boundary->cursor,20,mouseX,mouseY);
+                if(!sight.scout.id)continue;
+                autoAim.phase=AutoAim::Selecting;
+                autoAim.slot=spare;autoAim.previous=selectedSlot;
+                autoAim.start=boundary->cursor;
+                autoAim.until=GetTickCount64()+12000;
+                Note("Auto scout started. Keep holding scope only.");
+                break;
+            }
+            if(action>=17 && action<=20){
                 if(aimReady && pending==None){
-                    if(aimed){aimed.reset();mouseX=mouseY=0;}
+                    if(aimed){aimed.reset();sight.autoQueued=false;mouseX=mouseY=0;}
                     if(sight.update(window,memoryProcess.get(),boundary->cursor,int(action),mouseX,mouseY))
                         aimed=boundary->cursor;
                 }
                 continue;
             }
-            if(aimed && action!=2){aimed.reset();mouseX=mouseY=0;sight.last=-1;}
+            if(aimed && action!=2){aimed.reset();sight.autoQueued=false;mouseX=mouseY=0;sight.last=-1;}
             if (action == timelineKey) {
                 showDesktopTools = !showDesktopTools;
                 continue;
@@ -5744,7 +5915,7 @@ bool ControlGame(jp::Report& report, HWND window, const wchar_t* providerLog, bo
                 review.reset();
             }
         }
-        if (waitForPageDownRelease && !(GetAsyncKeyState(stepVk) & 0x8000))
+        if (waitForPageDownRelease && !(GetAsyncKeyState(shortcuts::get(2,stepVk).key) & 0x8000))
             waitForPageDownRelease = false;
         if (continuous && pending == None) {
             if (!boundary || movieNextCursor != boundary->cursor ||
